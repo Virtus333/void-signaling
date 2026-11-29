@@ -1,0 +1,10 @@
+{
+  "name": "void-signaling-server",
+  "version": "0.4.1",
+  "private": true,
+  "description": "Ephemeral invitation and WebRTC signaling service for VOID. No account or message database.",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=20" },
+  "dependencies": { "ws": "^8.18.0" }
+}
