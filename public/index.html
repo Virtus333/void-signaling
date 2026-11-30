@@ -64,7 +64,7 @@ header{display:flex;justify-content:space-between;align-items:center;padding-bot
  <div id="chat">
   <header><div><h1>V O I D · P2P</h1><div class="sub" id="cnt"></div></div><button class="ghost" id="leave">Trennen</button></header>
   <div id="log"></div>
-  <div id="bar"><button class="clip" id="clip" title="Datei senden">📎</button><button class="clip" id="mic" title="Sprachnachricht">🎤</button><input type="file" id="file" hidden><input id="msg" placeholder="Nachricht" autocomplete="off" enterkeyhint="send"><button id="send">Senden</button></div>
+  <div id="bar"><button class="clip" id="clip" title="Datei senden">📎</button><button class="clip" id="mic" title="Sprachnachricht">🎤</button><button class="clip" id="cam" title="Foto aufnehmen">📷</button><input type="file" id="file" hidden><input type="file" id="camin" accept="image/*" capture="environment" hidden><input id="msg" placeholder="Nachricht" autocomplete="off" enterkeyhint="send"><button id="send">Senden</button></div>
  </div>
 </div>
 <script>
@@ -312,6 +312,8 @@ $('join').onclick = () => { const c = $('inv').value.trim().toUpperCase(); if(c)
 $('leave').onclick = disconnect;
 $('send').onclick = sendMsg;
 $('mic').onclick = toggleRec;
+$('cam').onclick = () => $('camin').click();
+$('camin').onchange = e => { sendFile(e.target.files[0]); e.target.value = ''; };
 $('clip').onclick = () => $('file').click();
 $('file').onchange = e => { sendFile(e.target.files[0]); e.target.value = ''; };
 $('msg').onkeydown = e => { if (e.key==='Enter') sendMsg(); };
