@@ -1,1 +1,210 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#090A0F">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="VOID">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="icon" href="/icon.png">
+<title>VOID</title>
+<style>
+:root{--bg:#090A0F;--panel:#151821;--accent:#9B6CFF;--peer:#1E2330;--text:#F2F2F7;--muted:#9AA0AE;--line:#292D38;
+box-sizing:border-box;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--text);font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+#app{height:100%;display:flex;flex-direction:column;padding:16px;max-width:640px;margin:0 auto}
+h1{margin:0;font-size:20px;font-weight:900;letter-spacing:4px}
+.sub{color:var(--accent);font-size:10px;letter-spacing:1.2px;margin-top:2px}
+.muted{color:var(--muted);font-size:13px}
+.card{background:var(--panel);border-radius:14px;padding:14px;margin-top:14px}
+label{display:block;font-size:12px;color:var(--muted);margin:10px 0 4px}
+input,select,button{font:inherit;color:var(--text);border-radius:10px;border:1px solid var(--line);background:var(--bg);padding:10px 12px;width:100%}
+button{background:var(--accent);border:0;font-weight:700;margin-top:10px;cursor:pointer}
+button.ghost{background:transparent;border:1px solid var(--line);width:auto;margin:0;padding:6px 12px;font-size:12px}
+.code{font-size:26px;font-weight:800;letter-spacing:4px;text-align:center;color:var(--accent);margin:8px 0}
+#chat{display:none;flex:1;min-height:0;flex-direction:column}
+header{display:flex;justify-content:space-between;align-items:center;padding-bottom:10px;border-bottom:1px solid var(--line)}
+#log{flex:1;overflow-y:auto;padding:10px 0;display:flex;flex-direction:column;gap:8px}
+.b{max-width:80%;padding:8px 12px;border-radius:14px;background:var(--peer);white-space:pre-wrap;overflow-wrap:anywhere}
+.b.me{align-self:flex-end;background:var(--accent)}
+.b .n{color:var(--accent);font-size:11px;font-weight:700}
+.b .t{font-size:10px;opacity:.7;text-align:right}
+.sys{align-self:center;color:var(--muted);font-size:11px;text-align:center}
+#bar{display:flex;gap:8px}
+#bar button{width:auto;margin:0;padding:10px 16px}
+</style>
+</head>
+<body>
+<div id="app">
+ <div id="setup">
+  <h1>V O I D</h1><div class="sub">P2P · RAM-ONLY · WEB</div>
+  <div class="card">
+   <label for="srv">Server (wss://…)</label><input id="srv" autocapitalize="off" autocorrect="off" spellcheck="false">
+   <label for="nm">Dein Name</label><input id="nm" maxlength="20" placeholder="Gast">
+  </div>
+  <div class="card">
+   <label for="sz">Neue Gruppe: Größe</label>
+   <select id="sz"><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select>
+   <button id="create">Einladung erstellen</button>
+   <div class="code" id="code"></div>
+  </div>
+  <div class="card">
+   <label for="inv">Einladungscode</label><input id="inv" maxlength="8" autocapitalize="characters" autocorrect="off" spellcheck="false">
+   <button id="join">Beitreten</button>
+  </div>
+  <div class="card"><b id="st">Nicht verbunden</b><div class="muted" id="dt"></div></div>
+ </div>
+ <div id="chat">
+  <header><div><h1>V O I D · P2P</h1><div class="sub" id="cnt"></div></div><button class="ghost" id="leave">Trennen</button></header>
+  <div id="log"></div>
+  <div id="bar"><input id="msg" placeholder="Nachricht" autocomplete="off" enterkeyhint="send"><button id="send">Senden</button></div>
+ </div>
+</div>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const ICE = [{urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun1.l.google.com:19302'}];
+let ws = null, peers = new Map(), names = new Map(), inChat = false;
 
+const store = {
+  get(k){ try { return localStorage.getItem(k); } catch { return null; } },
+  set(k,v){ try { localStorage.setItem(k,v); } catch {} }
+};
+$('srv').value = store.get('server') || (location.protocol === 'https:' ? 'wss://' + location.host : 'wss://');
+$('nm').value = store.get('name') || '';
+
+const myName = () => $('nm').value.trim().slice(0,20) || 'Gast';
+const nameOf = id => names.get(id) || 'Teilnehmer';
+const now = () => new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
+const status = (s,d='') => { $('st').textContent = s; $('dt').textContent = d; };
+
+function line(text, mine, sender, sys){
+  const el = document.createElement('div');
+  if (sys){ el.className='sys'; el.textContent=text; }
+  else {
+    el.className = 'b' + (mine ? ' me' : '');
+    if (!mine && sender){ const n=document.createElement('div'); n.className='n'; n.textContent=sender; el.append(n); }
+    const t=document.createElement('div'); t.textContent=text; el.append(t);
+    const ts=document.createElement('div'); ts.className='t'; ts.textContent=now(); el.append(ts);
+  }
+  const log=$('log'); log.append(el); log.scrollTop=log.scrollHeight;
+}
+const count = () => { let n=1; peers.forEach(p=>{ if(p.open) n++; }); $('cnt').textContent = 'GRUPPE · ' + n + ' VERBUNDEN · RAM-ONLY'; };
+function showChat(on){ inChat=on; $('setup').style.display=on?'none':'block'; $('chat').style.display=on?'flex':'none'; }
+
+function signal(to, type, payload){ if (ws && ws.readyState===1) ws.send(JSON.stringify({type, to, payload})); }
+
+function removePeer(id){
+  const p = peers.get(id); if(!p) return;
+  peers.delete(id);
+  try{ p.dc && p.dc.close(); }catch{}
+  try{ p.pc.close(); }catch{}
+}
+function setOpen(id, open){
+  const p = peers.get(id); if(!p || p.open===open) return;
+  p.open = open;
+  if (open){
+    showChat(true); count();
+    p.dc.send(JSON.stringify({k:'hello', n:myName()}));
+  } else {
+    count();
+    if (inChat) line(nameOf(id) + ' ist getrennt.', false, '', true);
+  }
+}
+function attach(id, p, dc){
+  p.dc = dc;
+  dc.onopen = () => setOpen(id, true);
+  dc.onclose = () => setOpen(id, false);
+  dc.onmessage = e => {
+    if (typeof e.data !== 'string') return;
+    let j; try { j = JSON.parse(e.data); } catch { return; }
+    const n = String(j.n || '').trim().slice(0,20) || 'Gast';
+    if (j.k === 'hello'){
+      const first = !names.has(id); names.set(id, n);
+      if (first) line(n + ' ist beigetreten.', false, '', true);
+    } else if (j.k === 'msg' && j.t){
+      names.set(id, n); line(String(j.t), false, n);
+    }
+  };
+}
+async function connectTo(id, initiator){
+  removePeer(id);
+  const pc = new RTCPeerConnection({iceServers: ICE});
+  const p = {pc, dc:null, open:false, pending:[], remote:false};
+  peers.set(id, p);
+  pc.onicecandidate = e => { if (e.candidate) signal(id, 'signal_ice', {sdpMid:e.candidate.sdpMid, sdpMLineIndex:e.candidate.sdpMLineIndex, candidate:e.candidate.candidate}); };
+  pc.oniceconnectionstatechange = () => { if (['failed','disconnected','closed'].includes(pc.iceConnectionState)) setOpen(id,false); };
+  pc.ondatachannel = e => attach(id, p, e.channel);
+  if (initiator){
+    attach(id, p, pc.createDataChannel('void-chat', {ordered:true}));
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    signal(id, 'signal_offer', {type:'offer', sdp:offer.sdp});
+  }
+}
+async function flush(p){ p.remote = true; for (const c of p.pending) await p.pc.addIceCandidate(c).catch(()=>{}); p.pending = []; }
+async function onSignal(from, type, pl){
+  const p = peers.get(from); if(!p || !pl) return;
+  try {
+    if (type === 'signal_offer'){
+      await p.pc.setRemoteDescription({type:'offer', sdp:pl.sdp}); await flush(p);
+      const ans = await p.pc.createAnswer(); await p.pc.setLocalDescription(ans);
+      signal(from, 'signal_answer', {type:'answer', sdp:ans.sdp});
+    } else if (type === 'signal_answer'){
+      await p.pc.setRemoteDescription({type:'answer', sdp:pl.sdp}); await flush(p);
+    } else if (type === 'signal_ice'){
+      const c = {sdpMid:pl.sdpMid, sdpMLineIndex:pl.sdpMLineIndex, candidate:pl.candidate};
+      if (p.remote) await p.pc.addIceCandidate(c); else p.pending.push(c);
+    }
+  } catch (e) { status('Fehler', 'Signalisierung fehlgeschlagen: ' + (e.message||e)); }
+}
+
+function reset(){
+  [...peers.keys()].forEach(removePeer); names.clear();
+  $('log').textContent=''; showChat(false);
+}
+function connect(payload){
+  const url = $('srv').value.trim();
+  if (!url.startsWith('wss://')) return status('Serveradresse fehlt', 'Bitte eine sichere wss://-Adresse eintragen.');
+  store.set('server', url); store.set('name', $('nm').value.trim());
+  reset(); if (ws) { ws.onclose = null; ws.close(); }
+  status('Verbinde …');
+  ws = new WebSocket(url);
+  ws.onopen = () => { ws.send(JSON.stringify(payload)); status('Verbunden', 'Anfrage gesendet.'); };
+  ws.onerror = () => { if(!inChat) status('Verbindung fehlgeschlagen', 'Server nicht erreichbar.'); };
+  ws.onclose = () => { if(!inChat && $('st').textContent==='Verbunden') status('Getrennt'); };
+  ws.onmessage = e => {
+    let m; try { m = JSON.parse(e.data); } catch { return; }
+    switch (m.type){
+      case 'invite_created': $('code').textContent = m.code; status('Einladung bereit', 'Code 10 Minuten gültig (bis ' + m.max + ' Personen). Warte auf Mitglieder …'); break;
+      case 'joined': status('P2P-Handshake …'); (m.peers||[]).forEach(id => connectTo(id, true)); break;
+      case 'peer_joined': status('P2P-Handshake …'); connectTo(m.id, false); break;
+      case 'signal_offer': case 'signal_answer': case 'signal_ice': onSignal(m.from, m.type, m.payload); break;
+      case 'peer_left': { const was = peers.get(m.id)?.open; const n = nameOf(m.id); removePeer(m.id); names.delete(m.id); count(); if (was) line(n + ' hat die Gruppe verlassen.', false, '', true); break; }
+      case 'invite_expired': $('code').textContent=''; status('Code abgelaufen', 'Erstelle einen neuen Einladungscode.'); break;
+      case 'error': status('Fehler', m.message || 'Unbekannter Fehler'); break;
+    }
+  };
+}
+function disconnect(){ reset(); if (ws){ ws.onclose=null; ws.close(1000); ws=null; } $('code').textContent=''; status('Nicht verbunden', 'Sitzung beendet. Chatverlauf wurde verworfen.'); }
+
+function sendMsg(){
+  const t = $('msg').value.trim().slice(0,2000); if(!t) return;
+  const out = JSON.stringify({k:'msg', n:myName(), t});
+  let reached = 0; peers.forEach(p => { if (p.open && p.dc.readyState==='open'){ p.dc.send(out); reached++; } });
+  if (!reached) return line('Niemand erreichbar. Nachricht nicht gesendet.', false, '', true);
+  line(t, true); $('msg').value='';
+}
+
+$('create').onclick = () => connect({type:'create_invite', max:Number($('sz').value)});
+$('join').onclick = () => { const c = $('inv').value.trim().toUpperCase(); if(c) connect({type:'join_invite', code:c}); };
+$('leave').onclick = disconnect;
+$('send').onclick = sendMsg;
+$('msg').onkeydown = e => { if (e.key==='Enter') sendMsg(); };
+</script>
+</body>
+</html>
