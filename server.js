@@ -60,11 +60,22 @@ function leaveRoom(ws) {
   const room = rooms.get(meta.code);
   if (room) {
     room.members.delete(meta.id);
+    if (room.members.size > 0) room.expiresAt = Date.now() + INVITE_TTL_MS; // Wiederbeitritt nach Verbindungsabbruch
     for (const other of room.members.values()) send(other, { type: 'peer_left', id: meta.id });
     if (room.members.size === 0) rooms.delete(meta.code);
   }
   meta.code = null;
   meta.id = null;
+}
+
+// Eigener alter Eintrag (z. B. toter Socket nach Hintergrund) wird beim Wiederbeitritt ersetzt.
+function evictMember(room, id) {
+  const old = room.members.get(id);
+  room.members.delete(id);
+  const oldMeta = old && socketMeta.get(old);
+  if (oldMeta) { oldMeta.code = null; oldMeta.id = null; }
+  for (const other of room.members.values()) send(other, { type: 'peer_left', id });
+  if (old) old.close(1000, 'replaced');
 }
 
 function removeSocket(ws) {
@@ -116,9 +127,12 @@ wss.on('connection', (ws, req) => {
       if (meta.code) return send(ws, { type: 'error', message: 'Diese Verbindung ist bereits in einer Gruppe.' });
       const code = String(msg.code || '').toUpperCase();
       const room = rooms.get(code);
-      if (!/^[A-HJ-NP-Z2-9]{8}$/.test(code) || !room || room.expiresAt < Date.now()) {
+      const prev = String(msg.prev || '');
+      const isRejoin = !!(room && prev && room.members.has(prev));
+      if (!/^[A-HJ-NP-Z2-9]{8}$/.test(code) || !room || (room.expiresAt < Date.now() && !isRejoin)) {
         return send(ws, { type: 'error', message: 'Einladung ungültig oder abgelaufen.' });
       }
+      if (isRejoin) evictMember(room, prev);
       if (room.members.size >= room.max) return send(ws, { type: 'error', message: 'Die Gruppe ist bereits voll.' });
       const id = makeId();
       const existing = Array.from(room.members.keys());
