@@ -64,7 +64,7 @@ header{display:flex;justify-content:space-between;align-items:center;padding-bot
  <div id="chat">
   <header><div><h1>V O I D · P2P</h1><div class="sub" id="cnt"></div></div><button class="ghost" id="leave">Trennen</button></header>
   <div id="log"></div>
-  <div id="bar"><button class="clip" id="clip" title="Datei senden">📎</button><input type="file" id="file" hidden><input id="msg" placeholder="Nachricht" autocomplete="off" enterkeyhint="send"><button id="send">Senden</button></div>
+  <div id="bar"><button class="clip" id="clip" title="Datei senden">📎</button><button class="clip" id="mic" title="Sprachnachricht">🎤</button><input type="file" id="file" hidden><input id="msg" placeholder="Nachricht" autocomplete="off" enterkeyhint="send"><button id="send">Senden</button></div>
  </div>
 </div>
 <script>
@@ -281,6 +281,24 @@ async function sendFile(file){
   if (sent) fileLine(name, file.type, [buf], buf.length, true, ''); else line('Datei nicht gesendet.', false, '', true);
 }
 
+let rec = null;
+async function toggleRec(){
+  if (rec){ rec.stop(); return; }
+  if (!navigator.mediaDevices || !window.MediaRecorder) return line('Aufnahme wird hier nicht unterstützt.', false, '', true);
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({audio:true});
+    const mt = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'].find(t => MediaRecorder.isTypeSupported(t)) || '';
+    const mr = new MediaRecorder(stream, mt ? {mimeType:mt} : {}); const chunks = [];
+    mr.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+    mr.onstop = () => {
+      stream.getTracks().forEach(t => t.stop()); rec = null; $('mic').textContent = '🎤';
+      const type = (mr.mimeType || mt || 'audio/webm').split(';')[0];
+      if (chunks.length) sendFile(new File(chunks, 'Sprachnachricht.' + (type.includes('mp4') ? 'm4a' : 'webm'), {type}));
+    };
+    mr.start(); rec = mr; $('mic').textContent = '⏹';
+  } catch { line('Mikrofon nicht erlaubt.', false, '', true); }
+}
+
 function sendMsg(){
   const t = $('msg').value.trim().slice(0,2000); if(!t) return;
   const out = JSON.stringify({k:'msg', n:myName(), t});
@@ -293,6 +311,7 @@ $('create').onclick = () => connect({type:'create_invite', max:Number($('sz').va
 $('join').onclick = () => { const c = $('inv').value.trim().toUpperCase(); if(c) connect({type:'join_invite', code:c}); };
 $('leave').onclick = disconnect;
 $('send').onclick = sendMsg;
+$('mic').onclick = toggleRec;
 $('clip').onclick = () => $('file').click();
 $('file').onchange = e => { sendFile(e.target.files[0]); e.target.value = ''; };
 $('msg').onkeydown = e => { if (e.key==='Enter') sendMsg(); };
