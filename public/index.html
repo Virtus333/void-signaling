@@ -69,6 +69,7 @@ header{display:flex;justify-content:space-between;align-items:center;padding-bot
 const $ = id => document.getElementById(id);
 const ICE = [{urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun1.l.google.com:19302'}];
 let ws = null, peers = new Map(), names = new Map(), inChat = false;
+let lastCode = '', selfId = '', hiddenAt = 0, tries = 0, timer = null;
 
 const store = {
   get(k){ try { return localStorage.getItem(k); } catch { return null; } },
@@ -167,30 +168,43 @@ function reset(){
   [...peers.keys()].forEach(removePeer); names.clear();
   $('log').textContent=''; showChat(false);
 }
-function connect(payload){
+function connect(payload, re){
   const url = $('srv').value.trim();
   if (!url.startsWith('wss://')) return status('Serveradresse fehlt', 'Bitte eine sichere wss://-Adresse eintragen.');
   store.set('server', url); store.set('name', $('nm').value.trim());
-  reset(); if (ws) { ws.onclose = null; ws.close(); }
+  if (payload.code) lastCode = payload.code;
+  if (re) { [...peers.keys()].forEach(removePeer); names.clear(); count(); } else reset();
+  if (ws) { ws.onclose = null; ws.close(); }
   status('Verbinde …');
   ws = new WebSocket(url);
   ws.onopen = () => { ws.send(JSON.stringify(payload)); status('Verbunden', 'Anfrage gesendet.'); };
   ws.onerror = () => { if(!inChat) status('Verbindung fehlgeschlagen', 'Server nicht erreichbar.'); };
-  ws.onclose = () => { if(!inChat && $('st').textContent==='Verbunden') status('Getrennt'); };
+  ws.onclose = () => { if (inChat) schedule(); else if ($('st').textContent==='Verbunden') status('Getrennt'); };
   ws.onmessage = e => {
     let m; try { m = JSON.parse(e.data); } catch { return; }
     switch (m.type){
-      case 'invite_created': $('code').textContent = m.code; status('Einladung bereit', 'Code 10 Minuten gültig (bis ' + m.max + ' Personen). Warte auf Mitglieder …'); break;
-      case 'joined': status('P2P-Handshake …'); (m.peers||[]).forEach(id => connectTo(id, true)); break;
+      case 'invite_created': lastCode = m.code; selfId = m.selfId || ''; $('code').textContent = m.code; status('Einladung bereit', 'Code 10 Minuten gültig (bis ' + m.max + ' Personen). Warte auf Mitglieder …'); break;
+      case 'joined': tries = 0; selfId = m.selfId || ''; status('P2P-Handshake …'); (m.peers||[]).forEach(id => connectTo(id, true)); break;
       case 'peer_joined': status('P2P-Handshake …'); connectTo(m.id, false); break;
       case 'signal_offer': case 'signal_answer': case 'signal_ice': onSignal(m.from, m.type, m.payload); break;
       case 'peer_left': { const was = peers.get(m.id)?.open; const n = nameOf(m.id); removePeer(m.id); names.delete(m.id); count(); if (was) line(n + ' hat die Gruppe verlassen.', false, '', true); break; }
       case 'invite_expired': $('code').textContent=''; status('Code abgelaufen', 'Erstelle einen neuen Einladungscode.'); break;
-      case 'error': status('Fehler', m.message || 'Unbekannter Fehler'); break;
+      case 'error': status('Fehler', m.message || 'Unbekannter Fehler'); if (inChat) { line('Wiederverbinden nicht möglich: ' + (m.message || 'Fehler'), false, '', true); schedule(); } break;
     }
   };
 }
-function disconnect(){ reset(); if (ws){ ws.onclose=null; ws.close(1000); ws=null; } $('code').textContent=''; status('Nicht verbunden', 'Sitzung beendet. Chatverlauf wurde verworfen.'); }
+function disconnect(){ lastCode = ''; selfId = ''; clearTimeout(timer); reset(); if (ws){ ws.onclose=null; ws.close(1000); ws=null; } $('code').textContent=''; status('Nicht verbunden', 'Sitzung beendet. Chatverlauf wurde verworfen.'); }
+
+function rejoin(){
+  if (!inChat || !lastCode || document.hidden) return;
+  line('Verbinde neu …', false, '', true);
+  connect({type:'join_invite', code:lastCode, prev:selfId}, true);
+}
+function schedule(){ clearTimeout(timer); if (tries++ < 5) timer = setTimeout(rejoin, 2000); }
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  if (inChat && Date.now() - hiddenAt > 3000) { tries = 0; rejoin(); }
+});
 
 function sendMsg(){
   const t = $('msg').value.trim().slice(0,2000); if(!t) return;
