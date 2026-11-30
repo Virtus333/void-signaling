@@ -2,19 +2,33 @@
 
 const http = require('node:http');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 const WebSocket = require('ws');
 
+const VERSION = '0.5.0';
 const PORT = Number(process.env.PORT || 8080);
 const INVITE_TTL_MS = 10 * 60 * 1000;
 const MAX_CONNECTIONS_PER_IP = 8;
-const invites = new Map();
+const MIN_ROOM_SIZE = 2;
+const MAX_ROOM_SIZE = 6; // Mesh: jedes Mitglied hält N-1 Verbindungen
+const rooms = new Map(); // code -> { members: Map(id -> ws), max, expiresAt }
 const socketMeta = new WeakMap();
 const ipCounts = new Map();
 
 const server = http.createServer((req, res) => {
   if (req.url === '/health') {
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-    return res.end(JSON.stringify({ service: 'VOID signaling', version: '0.4.1', status: 'ok', persistentStorage: false }));
+    return res.end(JSON.stringify({ service: 'VOID signaling', version: VERSION, status: 'ok', persistentStorage: false }));
+  }
+  const files = { '/': ['index.html', 'text/html; charset=utf-8'], '/index.html': ['index.html', 'text/html; charset=utf-8'], '/icon.png': ['icon.png', 'image/png'] };
+  const hit = files[(req.url || '/').split('?')[0]];
+  if (hit) {
+    return fs.readFile(path.join(__dirname, 'public', hit[0]), (err, data) => {
+      if (err) { res.writeHead(404, { 'content-type': 'text/plain' }); return res.end('Not found'); }
+      res.writeHead(200, { 'content-type': hit[1], 'cache-control': 'no-cache' });
+      res.end(data);
+    });
   }
   res.writeHead(404, { 'content-type': 'text/plain' });
   res.end('Not found');
@@ -32,8 +46,25 @@ function makeCode() {
   do {
     const bytes = crypto.randomBytes(8);
     code = Array.from(bytes, b => alphabet[b % alphabet.length]).join('');
-  } while (invites.has(code));
+  } while (rooms.has(code));
   return code;
+}
+
+function makeId() {
+  return crypto.randomBytes(4).toString('hex');
+}
+
+function leaveRoom(ws) {
+  const meta = socketMeta.get(ws);
+  if (!meta || !meta.code) return;
+  const room = rooms.get(meta.code);
+  if (room) {
+    room.members.delete(meta.id);
+    for (const other of room.members.values()) send(other, { type: 'peer_left', id: meta.id });
+    if (room.members.size === 0) rooms.delete(meta.code);
+  }
+  meta.code = null;
+  meta.id = null;
 }
 
 function removeSocket(ws) {
@@ -43,18 +74,7 @@ function removeSocket(ws) {
     const count = (ipCounts.get(meta.ip) || 1) - 1;
     if (count <= 0) ipCounts.delete(meta.ip); else ipCounts.set(meta.ip, count);
   }
-  if (meta.code) {
-    const entry = invites.get(meta.code);
-    if (entry && (entry.socket === ws || entry.peer === ws)) {
-      const other = entry.socket === ws ? entry.peer : entry.socket;
-      send(other, { type: 'peer_disconnected' });
-      invites.delete(meta.code);
-      if (other) {
-        const otherMeta = socketMeta.get(other);
-        if (otherMeta) otherMeta.code = null;
-      }
-    }
-  }
+  leaveRoom(ws);
   socketMeta.delete(ws);
 }
 
@@ -66,7 +86,7 @@ wss.on('connection', (ws, req) => {
     return ws.close(1008, 'rate limit');
   }
   ipCounts.set(ip, count + 1);
-  socketMeta.set(ws, { ip, code: null, isAlive: true });
+  socketMeta.set(ws, { ip, code: null, id: null, isAlive: true });
 
   ws.on('pong', () => {
     const meta = socketMeta.get(ws);
@@ -80,38 +100,45 @@ wss.on('connection', (ws, req) => {
     if (!meta) return;
 
     if (msg.type === 'create_invite') {
-      if (meta.code) return send(ws, { type: 'error', message: 'Diese Verbindung besitzt bereits einen Einladungscode.' });
+      if (meta.code) return send(ws, { type: 'error', message: 'Diese Verbindung ist bereits in einer Gruppe.' });
+      const requested = Math.floor(Number(msg.max) || MIN_ROOM_SIZE);
+      const max = Math.min(MAX_ROOM_SIZE, Math.max(MIN_ROOM_SIZE, requested));
       const code = makeCode();
-      const expiresAt = Date.now() + INVITE_TTL_MS;
-      invites.set(code, { socket: ws, peer: null, expiresAt });
+      const id = makeId();
+      rooms.set(code, { members: new Map([[id, ws]]), max, expiresAt: Date.now() + INVITE_TTL_MS });
       meta.code = code;
-      send(ws, { type: 'invite_created', code, expiresInSeconds: 600 });
+      meta.id = id;
+      send(ws, { type: 'invite_created', code, expiresInSeconds: INVITE_TTL_MS / 1000, selfId: id, max });
       return;
     }
 
     if (msg.type === 'join_invite') {
+      if (meta.code) return send(ws, { type: 'error', message: 'Diese Verbindung ist bereits in einer Gruppe.' });
       const code = String(msg.code || '').toUpperCase();
-      const entry = invites.get(code);
-      if (!/^[A-HJ-NP-Z2-9]{8}$/.test(code) || !entry || entry.expiresAt < Date.now()) {
-        if (entry && entry.expiresAt < Date.now()) invites.delete(code);
+      const room = rooms.get(code);
+      if (!/^[A-HJ-NP-Z2-9]{8}$/.test(code) || !room || room.expiresAt < Date.now()) {
         return send(ws, { type: 'error', message: 'Einladung ungültig oder abgelaufen.' });
       }
-      if (entry.socket === ws || entry.peer) return send(ws, { type: 'error', message: 'Einladung wurde bereits verwendet.' });
-      entry.peer = ws;
+      if (room.members.size >= room.max) return send(ws, { type: 'error', message: 'Die Gruppe ist bereits voll.' });
+      const id = makeId();
+      const existing = Array.from(room.members.keys());
+      room.members.set(id, ws);
       meta.code = code;
-      const ownerMeta = socketMeta.get(entry.socket);
-      if (ownerMeta) ownerMeta.code = code;
-      send(entry.socket, { type: 'peer_joined' });
-      send(ws, { type: 'peer_joined' });
+      meta.id = id;
+      send(ws, { type: 'joined', selfId: id, peers: existing, max: room.max });
+      for (const other of room.members.values()) {
+        if (other !== ws) send(other, { type: 'peer_joined', id });
+      }
       return;
     }
 
     if (['signal_offer', 'signal_answer', 'signal_ice'].includes(msg.type)) {
-      const entry = meta.code && invites.get(meta.code);
-      if (!entry || !entry.peer) return send(ws, { type: 'error', message: 'Noch keine Gegenstelle verbunden.' });
-      const target = entry.socket === ws ? entry.peer : entry.socket;
+      const room = meta.code && rooms.get(meta.code);
+      if (!room) return send(ws, { type: 'error', message: 'Keiner Gruppe zugeordnet.' });
       if (Buffer.byteLength(raw) > 48000) return send(ws, { type: 'error', message: 'Signalisierungsnachricht zu groß.' });
-      send(target, { type: msg.type, payload: msg.payload });
+      const target = room.members.get(String(msg.to || ''));
+      if (!target || target === ws) return;
+      send(target, { type: msg.type, from: meta.id, payload: msg.payload });
       return;
     }
 
@@ -124,15 +151,15 @@ wss.on('connection', (ws, req) => {
 
 const cleanup = setInterval(() => {
   const now = Date.now();
-  for (const [code, entry] of invites) {
-    if (entry.expiresAt <= now) {
-      send(entry.socket, { type: 'invite_expired' });
-      send(entry.peer, { type: 'invite_expired' });
-      invites.delete(code);
-      for (const ws of [entry.socket, entry.peer]) {
-        const meta = ws && socketMeta.get(ws);
-        if (meta) meta.code = null;
+  for (const [code, room] of rooms) {
+    // Abgelaufene Einladung ohne weitere Mitglieder: Raum verwerfen.
+    if (room.expiresAt <= now && room.members.size < MIN_ROOM_SIZE) {
+      for (const ws of room.members.values()) {
+        send(ws, { type: 'invite_expired' });
+        const meta = socketMeta.get(ws);
+        if (meta) { meta.code = null; meta.id = null; }
       }
+      rooms.delete(code);
     }
   }
   wss.clients.forEach(ws => {
@@ -145,6 +172,6 @@ const cleanup = setInterval(() => {
 }, 30_000);
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`VOID ephemeral signaling 0.4.1 listening on ${PORT}`);
+  console.log(`VOID ephemeral signaling ${VERSION} listening on ${PORT}`);
 });
 process.on('SIGTERM', () => { clearInterval(cleanup); wss.close(); server.close(() => process.exit(0)); });
