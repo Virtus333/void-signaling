@@ -32,6 +32,9 @@ header{display:flex;justify-content:space-between;align-items:center;padding-bot
 .b{max-width:80%;padding:8px 12px;border-radius:14px;background:var(--peer);white-space:pre-wrap;overflow-wrap:anywhere}
 .b.me{align-self:flex-end;background:var(--accent)}
 .b .n{color:var(--accent);font-size:11px;font-weight:700}
+.b a{color:#D6C2FF;overflow-wrap:anywhere}
+.b img,.b video{max-width:100%;border-radius:8px;display:block}
+#bar .clip{background:var(--panel);padding:10px 12px}
 .b .t{font-size:10px;opacity:.7;text-align:right}
 .sys{align-self:center;color:var(--muted);font-size:11px;text-align:center}
 #bar{display:flex;gap:8px}
@@ -61,7 +64,7 @@ header{display:flex;justify-content:space-between;align-items:center;padding-bot
  <div id="chat">
   <header><div><h1>V O I D · P2P</h1><div class="sub" id="cnt"></div></div><button class="ghost" id="leave">Trennen</button></header>
   <div id="log"></div>
-  <div id="bar"><input id="msg" placeholder="Nachricht" autocomplete="off" enterkeyhint="send"><button id="send">Senden</button></div>
+  <div id="bar"><button class="clip" id="clip" title="Datei senden">📎</button><input type="file" id="file" hidden><input id="msg" placeholder="Nachricht" autocomplete="off" enterkeyhint="send"><button id="send">Senden</button></div>
  </div>
 </div>
 <script>
@@ -83,13 +86,41 @@ const nameOf = id => names.get(id) || 'Teilnehmer';
 const now = () => new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
 const status = (s,d='') => { $('st').textContent = s; $('dt').textContent = d; };
 
+const MAX = 20000000;
+const OKMIME = /^(image\/(jpeg|png|gif|webp)|video\/(mp4|webm|quicktime)|audio\/(mpeg|mp3|mp4|ogg|wav|webm|aac|x-m4a))$/;
+const fmt = b => b >= 1e6 ? (b/1e6).toFixed(1) + ' MB' : Math.ceil(b/1000) + ' KB';
+function linkify(el, text){
+  const re = /https?:\/\/[^\s<>"]+/g; let last = 0, m;
+  while ((m = re.exec(text))){
+    const url = m[0].replace(/[.,;:!?)]+$/, '');
+    el.append(text.slice(last, m.index));
+    let ok = false; try { ok = ['http:','https:'].includes(new URL(url).protocol); } catch {}
+    if (ok){ const a = document.createElement('a'); a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = url; el.append(a); } else el.append(url);
+    last = m.index + url.length; re.lastIndex = last;
+  }
+  el.append(text.slice(last));
+}
+function fileLine(name, mime, parts, size, mine, sender){
+  const type = OKMIME.test(mime) ? mime : 'application/octet-stream';
+  const url = URL.createObjectURL(new Blob(parts, {type}));
+  const el = document.createElement('div'); el.className = 'b' + (mine ? ' me' : '');
+  if (!mine && sender){ const n = document.createElement('div'); n.className = 'n'; n.textContent = sender; el.append(n); }
+  let media = null;
+  if (type.startsWith('image/')) { media = document.createElement('img'); media.alt = name; }
+  else if (type.startsWith('video/')) { media = document.createElement('video'); media.controls = true; media.playsInline = true; }
+  else if (type.startsWith('audio/')) { media = document.createElement('audio'); media.controls = true; }
+  if (media){ media.src = url; el.append(media); }
+  const a = document.createElement('a'); a.href = url; a.download = name; a.style.display = 'block'; a.textContent = '📎 ' + name + ' (' + fmt(size) + ')'; el.append(a);
+  const ts = document.createElement('div'); ts.className = 't'; ts.textContent = now(); el.append(ts);
+  const log = $('log'); log.append(el); log.scrollTop = log.scrollHeight;
+}
 function line(text, mine, sender, sys){
   const el = document.createElement('div');
   if (sys){ el.className='sys'; el.textContent=text; }
   else {
     el.className = 'b' + (mine ? ' me' : '');
     if (!mine && sender){ const n=document.createElement('div'); n.className='n'; n.textContent=sender; el.append(n); }
-    const t=document.createElement('div'); t.textContent=text; el.append(t);
+    const t=document.createElement('div'); linkify(t,text); el.append(t);
     const ts=document.createElement('div'); ts.className='t'; ts.textContent=now(); el.append(ts);
   }
   const log=$('log'); log.append(el); log.scrollTop=log.scrollHeight;
@@ -124,6 +155,26 @@ function attach(id, p, dc){
     if (typeof e.data !== 'string') return;
     let j; try { j = JSON.parse(e.data); } catch { return; }
     const n = String(j.n || '').trim().slice(0,20) || 'Gast';
+    if (j.k === 'file'){
+      p.inc = p.inc || {};
+      const s = Number(j.s), c = Number(j.c);
+      if (s > 0 && s <= MAX && c >= 1 && c <= 2000 && Object.keys(p.inc).length < 5){
+        names.set(id, n);
+        p.inc[String(j.id)] = {fn: String(j.fn || 'datei').replace(/[\\\/:*?"<>|\x00-\x1f]/g, '_').slice(0, 80), m: String(j.m || ''), s, c, next: 0, got: 0, parts: [], n};
+      }
+      return;
+    }
+    if (j.k === 'chunk'){
+      const f = p.inc && p.inc[String(j.id)]; if (!f) return;
+      try {
+        const bin = atob(String(j.d)); const part = new Uint8Array(bin.length);
+        for (let q = 0; q < bin.length; q++) part[q] = bin.charCodeAt(q);
+        if (j.i !== f.next || f.got + part.length > MAX) throw 0;
+        f.parts.push(part); f.got += part.length; f.next++;
+        if (f.next === f.c){ delete p.inc[String(j.id)]; fileLine(f.fn, f.m, f.parts, f.got, false, f.n); }
+      } catch { delete p.inc[String(j.id)]; }
+      return;
+    }
     if (j.k === 'hello'){
       const first = !names.has(id); names.set(id, n);
       if (first) line(n + ' ist beigetreten.', false, '', true);
@@ -206,6 +257,30 @@ document.addEventListener('visibilitychange', () => {
   if (inChat && Date.now() - hiddenAt > 3000) { tries = 0; rejoin(); }
 });
 
+async function sendFile(file){
+  if (!file) return;
+  if (file.size === 0 || file.size > MAX) return line('Datei leer oder größer als 20 MB.', false, '', true);
+  const targets = [...peers.values()].filter(p => p.open && p.dc.readyState === 'open');
+  if (!targets.length) return line('Niemand erreichbar. Datei nicht gesendet.', false, '', true);
+  const buf = new Uint8Array(await file.arrayBuffer()), CH = 12000, count = Math.ceil(buf.length / CH);
+  const id = Math.random().toString(36).slice(2, 10), name = file.name || 'datei';
+  const head = JSON.stringify({k:'file', n:myName(), id, fn:name, m:file.type || 'application/octet-stream', s:buf.length, c:count});
+  let sent = 0;
+  for (const p of targets){
+    try {
+      p.dc.send(head);
+      for (let i = 0; i < count; i++){
+        while (p.dc.bufferedAmount > 1e6) await new Promise(r => setTimeout(r, 20));
+        const part = buf.subarray(i * CH, (i + 1) * CH); let bin = '';
+        for (let q = 0; q < part.length; q += 4000) bin += String.fromCharCode.apply(null, part.subarray(q, q + 4000));
+        p.dc.send(JSON.stringify({k:'chunk', id, i, d:btoa(bin)}));
+      }
+      sent++;
+    } catch {}
+  }
+  if (sent) fileLine(name, file.type, [buf], buf.length, true, ''); else line('Datei nicht gesendet.', false, '', true);
+}
+
 function sendMsg(){
   const t = $('msg').value.trim().slice(0,2000); if(!t) return;
   const out = JSON.stringify({k:'msg', n:myName(), t});
@@ -218,6 +293,8 @@ $('create').onclick = () => connect({type:'create_invite', max:Number($('sz').va
 $('join').onclick = () => { const c = $('inv').value.trim().toUpperCase(); if(c) connect({type:'join_invite', code:c}); };
 $('leave').onclick = disconnect;
 $('send').onclick = sendMsg;
+$('clip').onclick = () => $('file').click();
+$('file').onchange = e => { sendFile(e.target.files[0]); e.target.value = ''; };
 $('msg').onkeydown = e => { if (e.key==='Enter') sendMsg(); };
 </script>
 </body>
