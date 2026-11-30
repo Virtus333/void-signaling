@@ -38,6 +38,10 @@ header{display:flex;justify-content:space-between;align-items:center;padding-bot
 .b .t{font-size:10px;opacity:.7;text-align:right}
 .sys{align-self:center;color:var(--muted);font-size:11px;text-align:center}
 #bar{display:flex;gap:8px}
+#camov{position:fixed;inset:0;background:rgba(0,0,0,.88);display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;z-index:10}
+#camov video{max-width:92%;max-height:70%;border-radius:10px;background:#000}
+#camov .row{display:flex;gap:10px}
+#camov button{width:auto;margin:0;padding:10px 18px}
 #bar button{width:auto;margin:0;padding:10px 16px}
 </style>
 </head>
@@ -67,12 +71,13 @@ header{display:flex;justify-content:space-between;align-items:center;padding-bot
   <div id="bar"><button class="clip" id="clip" title="Datei senden">📎</button><button class="clip" id="mic" title="Sprachnachricht">🎤</button><button class="clip" id="cam" title="Foto aufnehmen">📷</button><input type="file" id="file" hidden><input type="file" id="camin" accept="image/*" capture="environment" hidden><input id="msg" placeholder="Nachricht" autocomplete="off" enterkeyhint="send"><button id="send">Senden</button></div>
  </div>
 </div>
+<div id="camov"><video id="camv" autoplay playsinline muted></video><div class="row"><button id="snap">Foto aufnehmen</button><button class="ghost" id="camx">Abbrechen</button></div></div>
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
 const ICE = [{urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun1.l.google.com:19302'}];
 let ws = null, peers = new Map(), names = new Map(), inChat = false;
-let lastCode = '', selfId = '', hiddenAt = 0, tries = 0, timer = null;
+let lastCode = '', selfId = '', hiddenAt = 0, tries = 0, timer = null, ext = false;
 
 const store = {
   get(k){ try { return localStorage.getItem(k); } catch { return null; } },
@@ -254,13 +259,19 @@ function rejoin(){
 function schedule(){ clearTimeout(timer); if (tries++ < 5) timer = setTimeout(rejoin, 2000); }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { hiddenAt = Date.now(); return; }
-  if (inChat && Date.now() - hiddenAt > 3000) { tries = 0; rejoin(); }
+  const away = Date.now() - hiddenAt, skip = ext && away < 30000; ext = false;
+  if (inChat && !skip && away > 3000) { tries = 0; rejoin(); }
 });
 
 async function sendFile(file){
   if (!file) return;
   if (file.size === 0 || file.size > MAX) return line('Datei leer oder größer als 20 MB.', false, '', true);
-  const targets = [...peers.values()].filter(p => p.open && p.dc.readyState === 'open');
+  let targets = [];
+  for (let w = 0; w < 80; w++){
+    targets = [...peers.values()].filter(p => p.open && p.dc.readyState === 'open');
+    if (targets.length || !inChat) break;
+    await new Promise(r => setTimeout(r, 250));
+  }
   if (!targets.length) return line('Niemand erreichbar. Datei nicht gesendet.', false, '', true);
   const buf = new Uint8Array(await file.arrayBuffer()), CH = 12000, count = Math.ceil(buf.length / CH);
   const id = Math.random().toString(36).slice(2, 10), name = file.name || 'datei';
@@ -312,9 +323,28 @@ $('join').onclick = () => { const c = $('inv').value.trim().toUpperCase(); if(c)
 $('leave').onclick = disconnect;
 $('send').onclick = sendMsg;
 $('mic').onclick = toggleRec;
-$('cam').onclick = () => $('camin').click();
+let camStream = null;
+async function openCam(){
+  if (matchMedia('(pointer:coarse)').matches || !navigator.mediaDevices){ ext = true; $('camin').click(); return; }
+  try {
+    camStream = await navigator.mediaDevices.getUserMedia({video:true});
+    $('camv').srcObject = camStream; $('camov').style.display = 'flex';
+  } catch { line('Kamera nicht erlaubt oder nicht gefunden.', false, '', true); }
+}
+function closeCam(){
+  if (camStream) camStream.getTracks().forEach(t => t.stop());
+  camStream = null; $('camv').srcObject = null; $('camov').style.display = 'none';
+}
+$('snap').onclick = () => {
+  const v = $('camv'); if (!v.videoWidth) return;
+  const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
+  c.getContext('2d').drawImage(v, 0, 0);
+  c.toBlob(b => { closeCam(); if (b) sendFile(new File([b], 'Foto.jpg', {type:'image/jpeg'})); }, 'image/jpeg', 0.85);
+};
+$('camx').onclick = closeCam;
+$('cam').onclick = openCam;
 $('camin').onchange = e => { sendFile(e.target.files[0]); e.target.value = ''; };
-$('clip').onclick = () => $('file').click();
+$('clip').onclick = () => { ext = true; $('file').click(); };
 $('file').onchange = e => { sendFile(e.target.files[0]); e.target.value = ''; };
 $('msg').onkeydown = e => { if (e.key==='Enter') sendMsg(); };
 </script>
