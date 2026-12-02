@@ -246,7 +246,7 @@ function connect(payload, re){
     let m; try { m = JSON.parse(e.data); } catch { return; }
     switch (m.type){
       case 'invite_created': lastCode = m.code; selfId = m.selfId || ''; $('code').textContent = m.code; status('Einladung bereit', 'Code 10 Minuten gültig (bis ' + m.max + ' Personen). Warte auf Mitglieder …'); break;
-      case 'joined': tries = 0; selfId = m.selfId || ''; if (!(m.peers || []).length) status('Im Raum', 'Warte auf weitere Mitglieder …'); status('P2P-Handshake …'); (m.peers||[]).forEach(id => connectTo(id, true)); break;
+      case 'joined': tries = 0; selfId = m.selfId || ''; if (!(m.peers || []).length) { showChat(true); count(); line('Du bist allein im Raum. Warte auf andere …', false, '', true); } status('P2P-Handshake …'); (m.peers||[]).forEach(id => connectTo(id, true)); break;
       case 'peer_joined': status('P2P-Handshake …'); connectTo(m.id, false); break;
       case 'signal_offer': case 'signal_answer': case 'signal_ice': onSignal(m.from, m.type, m.payload); break;
       case 'peer_left': { const was = peers.get(m.id)?.open; const n = nameOf(m.id); removePeer(m.id); names.delete(m.id); count(); if (was) line(n + ' hat die Gruppe verlassen.', false, '', true); break; }
