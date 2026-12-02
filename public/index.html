@@ -20,6 +20,7 @@ html,body{height:100%;margin:0;background:var(--bg);color:var(--text);font:15px/
 h1{margin:0;font-size:20px;font-weight:900;letter-spacing:4px}
 .sub{color:var(--accent);font-size:10px;letter-spacing:1.2px;margin-top:2px}
 .muted{color:var(--muted);font-size:13px}
+.card a{color:#D6C2FF;font-weight:700}
 .card{background:var(--panel);border-radius:14px;padding:14px;margin-top:14px}
 label{display:block;font-size:12px;color:var(--muted);margin:10px 0 4px}
 input,select,button{font:inherit;color:var(--text);border-radius:10px;border:1px solid var(--line);background:var(--bg);padding:10px 12px;width:100%}
@@ -32,6 +33,7 @@ header{display:flex;justify-content:space-between;align-items:center;padding-bot
 .b{max-width:80%;padding:8px 12px;border-radius:14px;background:var(--peer);white-space:pre-wrap;overflow-wrap:anywhere}
 .b.me{align-self:flex-end;background:var(--accent)}
 .b .n{color:var(--accent);font-size:11px;font-weight:700}
+.dl{display:block;text-align:center;background:var(--accent);color:#fff;text-decoration:none;font-weight:700;border-radius:10px;padding:10px;margin-top:10px}
 .b a{color:#D6C2FF;overflow-wrap:anywhere}
 .b img,.b video{max-width:100%;border-radius:8px;display:block}
 #bar .clip{background:var(--panel);padding:10px 12px}
@@ -67,11 +69,20 @@ header{display:flex;justify-content:space-between;align-items:center;padding-bot
    <label for="word">Codewort</label><input id="word" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
    <button id="enter">Eintreten</button>
   </div>
+  <div class="card" id="appbox" style="display:none"><b>VOID als Android-App</b>
+   <div class="muted">Es gibt VOID auch als eigene App für Android.</div>
+   <a class="dl" href="/VOID.apk" download>App herunterladen (APK)</a>
+   <div class="muted" style="margin-top:8px">Beim Installieren muss Android die Installation aus dieser Quelle erlauben.</div>
+   <button class="ghost" id="appx" style="margin-top:8px">Ausblenden</button>
+  </div>
   <div class="card"><b id="st">Nicht verbunden</b><div class="muted" id="dt"></div></div>
+  <div class="card" id="apk" style="display:none">📱 VOID gibt es auch als Android-App.<br><a href="/download">APK herunterladen</a>
+   <div class="muted" style="margin-top:6px">Beim Installieren fragt Android nach der Erlaubnis für Apps aus unbekannten Quellen.</div>
+   <button class="ghost" id="apkx" style="margin-top:8px">Ausblenden</button></div>
   <div class="muted" id="ver" style="font-size:10px;margin-top:14px;cursor:default">VERSION 0.5.0 · WEBRTC P2P</div>
  </div>
  <div id="chat">
-  <header><div><h1>V O I D · P2P</h1><div class="sub" id="cnt"></div></div><button class="ghost" id="leave">Trennen</button></header>
+  <header><div><h1>V O I D · P2P</h1><div class="sub" id="cnt"></div></div><div style="display:flex;gap:6px"><button class="ghost" id="seccode" title="Sicherheitscode">🔒</button><button class="ghost" id="leave">Trennen</button></div></header>
   <div id="log"></div>
   <div id="bar"><button class="clip" id="clip" title="Datei senden">📎</button><button class="clip" id="mic" title="Sprachnachricht">🎤</button><button class="clip" id="cam" title="Foto aufnehmen">📷</button><input type="file" id="file" hidden><input type="file" id="camin" accept="image/*" capture="environment" hidden><input id="msg" placeholder="Nachricht" autocomplete="off" enterkeyhint="send"><button id="send">Senden</button></div>
  </div>
@@ -97,6 +108,22 @@ const now = () => new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-di
 const status = (s,d='') => { $('st').textContent = s; $('dt').textContent = d; };
 
 const MAX = 20000000;
+const blobs = [];
+async function sha(s){ return new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s))); }
+const fpOf = sdp => { const m = /a=fingerprint:sha-256 ([0-9A-Fa-f:]+)/.exec(sdp || ''); return m ? m[1].toLowerCase() : ''; };
+// Sicherheitscode: aus beiden DTLS-Fingerabdrücken; weicht er ab, wurde die Verbindung manipuliert.
+async function secCode(p){
+  const a = fpOf(p.pc.localDescription && p.pc.localDescription.sdp), b = fpOf(p.pc.remoteDescription && p.pc.remoteDescription.sdp);
+  if (!a || !b) return '';
+  const h = await sha([a, b].sort().join('|')), dv = new DataView(h.buffer);
+  return [0,1,2,3,4].map(i => String(dv.getUint32(i * 4) % 100000).padStart(5, '0')).join(' ');
+}
+// Kurzes Kennzeichen je Verbindung, damit zwei gleiche Namen unterscheidbar bleiben.
+async function tagOf(p){
+  const b = fpOf(p.pc.remoteDescription && p.pc.remoteDescription.sdp); if (!b) return '';
+  const h = await sha('tag|' + b); return [...h.slice(0, 2)].map(x => x.toString(16).padStart(2, '0')).join('').slice(0, 3);
+}
+const lab = (id, n) => { const p = peers.get(id); return n + (p && p.tag ? ' ·' + p.tag : ''); };
 const OKMIME = /^(image\/(jpeg|png|gif|webp)|video\/(mp4|webm|quicktime)|audio\/(mpeg|mp3|mp4|ogg|wav|webm|aac|x-m4a))$/;
 const fmt = b => b >= 1e6 ? (b/1e6).toFixed(1) + ' MB' : Math.ceil(b/1000) + ' KB';
 function linkify(el, text){
@@ -112,7 +139,7 @@ function linkify(el, text){
 }
 function fileLine(name, mime, parts, size, mine, sender){
   const type = OKMIME.test(mime) ? mime : 'application/octet-stream';
-  const url = URL.createObjectURL(new Blob(parts, {type}));
+  const url = URL.createObjectURL(new Blob(parts, {type})); blobs.push(url);
   const el = document.createElement('div'); el.className = 'b' + (mine ? ' me' : '');
   if (!mine && sender){ const n = document.createElement('div'); n.className = 'n'; n.textContent = sender; el.append(n); }
   let media = null;
@@ -150,6 +177,7 @@ function setOpen(id, open){
   const p = peers.get(id); if(!p || p.open===open) return;
   p.open = open;
   if (open){
+    tagOf(p).then(t => { p.tag = t; });
     showChat(true); count();
     p.dc.send(JSON.stringify({k:'hello', n:myName()}));
   } else {
@@ -181,15 +209,15 @@ function attach(id, p, dc){
         for (let q = 0; q < bin.length; q++) part[q] = bin.charCodeAt(q);
         if (j.i !== f.next || f.got + part.length > MAX) throw 0;
         f.parts.push(part); f.got += part.length; f.next++;
-        if (f.next === f.c){ delete p.inc[String(j.id)]; fileLine(f.fn, f.m, f.parts, f.got, false, f.n); }
+        if (f.next === f.c){ delete p.inc[String(j.id)]; fileLine(f.fn, f.m, f.parts, f.got, false, lab(id, f.n)); }
       } catch { delete p.inc[String(j.id)]; }
       return;
     }
     if (j.k === 'hello'){
       const first = !names.has(id); names.set(id, n);
-      if (first) line(n + ' ist beigetreten.', false, '', true);
+      if (first) line(lab(id, n) + ' ist beigetreten.', false, '', true);
     } else if (j.k === 'msg' && j.t){
-      names.set(id, n); line(String(j.t), false, n);
+      names.set(id, n); line(String(j.t), false, lab(id, n));
     }
   };
 }
@@ -226,7 +254,7 @@ async function onSignal(from, type, pl){
 }
 
 function reset(){
-  [...peers.keys()].forEach(removePeer); names.clear();
+  [...peers.keys()].forEach(removePeer); names.clear(); blobs.splice(0).forEach(u => URL.revokeObjectURL(u));
   $('log').textContent=''; showChat(false);
 }
 function connect(payload, re){
@@ -329,6 +357,16 @@ $('join').onclick = () => { const c = $('inv').value.trim().toUpperCase(); if(c)
 $('ver').onclick = () => { const c = $('wordcard'); c.style.display = c.style.display === 'block' ? 'none' : 'block'; if (c.style.display === 'block') $('word').focus(); };
 $('enter').onclick = () => { const w = $('word').value.trim(); $('word').value = ''; if (w) connect({type:'join_word', word:w}); };
 $('word').onkeydown = e => { if (e.key === 'Enter') $('enter').click(); };
+$('seccode').onclick = async () => {
+  const open = [...peers.entries()].filter(([, p]) => p.open);
+  if (!open.length) return line('Noch niemand verbunden.', false, '', true);
+  line('Sicherheitscode: Vergleicht ihn mit dem der anderen Person (z. B. am Telefon). Stimmt er überein, ist die Verbindung nicht manipuliert.', false, '', true);
+  for (const [id, p] of open) line(lab(id, nameOf(id)) + ': ' + await secCode(p), false, '', true);
+};
+if (!/iPhone|iPad|iPod/i.test(navigator.userAgent) && !matchMedia('(display-mode: standalone)').matches && store.get('apkhide') !== '1') $('apk').style.display = 'block';
+$('apkx').onclick = () => { $('apk').style.display = 'none'; store.set('apkhide', '1'); };
+if (/Android/i.test(navigator.userAgent) && store.get('appx') !== '1') $('appbox').style.display = 'block';
+$('appx').onclick = () => { store.set('appx', '1'); $('appbox').style.display = 'none'; };
 $('leave').onclick = disconnect;
 $('send').onclick = sendMsg;
 $('mic').onclick = toggleRec;
