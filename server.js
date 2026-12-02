@@ -31,6 +31,40 @@ const ipCounts = new Map();
 
 const stats = { apk: 0, since: new Date().toISOString() }; // nur im RAM: geht bei Neustart/Deploy verloren
 
+// Beitritt zu einem Codewort-Raum. Ist er voll, werden stumme (tote) Verbindungen, z. B. nach beendeter App,
+// angepingt und nach 1,5 s entfernt, bevor der Beitritt abgelehnt wird.
+function enterWordRoom(ws, meta, code, max, prev, retried) {
+  if (ws.readyState !== WebSocket.OPEN) return;
+  let room = rooms.get(code);
+  if (!room) { room = { members: new Map(), max, expiresAt: Infinity, word: true }; rooms.set(code, room); }
+  if (prev && room.members.has(prev)) evictMember(room, prev);
+  if (room.members.size >= room.max) {
+    if (retried) return send(ws, { type: 'error', message: 'Die Gruppe ist bereits voll.' });
+    for (const m of room.members.values()) {
+      const mm = socketMeta.get(m);
+      if (mm) mm.isAlive = false;
+      try { m.ping(); } catch {}
+    }
+    setTimeout(() => {
+      for (const m of [...room.members.values()]) {
+        const mm = socketMeta.get(m);
+        if (mm && !mm.isAlive) m.terminate();
+      }
+      setTimeout(() => enterWordRoom(ws, meta, code, max, prev, true), 200); // warten, bis die Schließ-Ereignisse verarbeitet sind
+    }, 1500);
+    return;
+  }
+  const id = makeId();
+  const existing = Array.from(room.members.keys());
+  room.members.set(id, ws);
+  meta.code = code;
+  meta.id = id;
+  send(ws, { type: 'joined', selfId: id, peers: existing, max: room.max });
+  for (const other of room.members.values()) {
+    if (other !== ws) send(other, { type: 'peer_joined', id });
+  }
+}
+
 // CSP: Skripte nur per Hash (kein fremder Code), Verbindungen nur zum Server selbst.
 function cspFor(html) {
   const h = t => "'sha256-" + crypto.createHash('sha256').update(t).digest('base64') + "'";
@@ -262,20 +296,7 @@ wss.on('connection', (ws, req) => {
       }
       failures.delete(meta.ip);
       const code = 'w_' + crypto.createHash('sha256').update(word).digest('hex').slice(0, 16);
-      let room = rooms.get(code);
-      if (!room) { room = { members: new Map(), max, expiresAt: Infinity, word: true }; rooms.set(code, room); }
-      const prev = String(msg.prev || '');
-      if (prev && room.members.has(prev)) evictMember(room, prev);
-      if (room.members.size >= room.max) return send(ws, { type: 'error', message: 'Die Gruppe ist bereits voll.' });
-      const id = makeId();
-      const existing = Array.from(room.members.keys());
-      room.members.set(id, ws);
-      meta.code = code;
-      meta.id = id;
-      send(ws, { type: 'joined', selfId: id, peers: existing, max: room.max });
-      for (const other of room.members.values()) {
-        if (other !== ws) send(other, { type: 'peer_joined', id });
-      }
+      enterWordRoom(ws, meta, code, max, String(msg.prev || ''), false);
       return;
     }
 
