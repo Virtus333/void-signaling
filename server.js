@@ -22,21 +22,101 @@ for (const part of String(process.env.VOID_WORDS || '').split(';')) {
   WORDS.set(word, Number.isFinite(n) ? Math.min(MAX_ROOM_SIZE, Math.max(MIN_ROOM_SIZE, Math.floor(n))) : MAX_ROOM_SIZE);
 }
 const failures = new Map(); // ip -> { n, until }
+const globalFails = { n: 0, start: Date.now(), until: 0 }; // Notbremse, falls die IP-Erkennung umgangen wird
+const downloads = { n: 0, last: null }; // nur im Arbeitsspeicher, geht bei Neustart verloren (Render-Logs behalten die Zeilen)
+const startedAt = new Date().toISOString();
 const rooms = new Map(); // code -> { members: Map(id -> ws), max, expiresAt }
 const socketMeta = new WeakMap();
 const ipCounts = new Map();
+
+const stats = { apk: 0, since: new Date().toISOString() }; // nur im RAM: geht bei Neustart/Deploy verloren
+
+// CSP: Skripte nur per Hash (kein fremder Code), Verbindungen nur zum Server selbst.
+function cspFor(html) {
+  const h = t => "'sha256-" + crypto.createHash('sha256').update(t).digest('base64') + "'";
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => h(m[1])).join(' ');
+  return "default-src 'none'; script-src " + scripts + "; style-src 'unsafe-inline'; img-src 'self' blob:; media-src blob:; " +
+    "connect-src 'self' wss:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+}
 
 const server = http.createServer((req, res) => {
   if (req.url === '/health') {
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
     return res.end(JSON.stringify({ service: 'VOID signaling', version: VERSION, status: 'ok', persistentStorage: false }));
   }
+  const route = (req.url || '/').split('?')[0];
+  if (route === '/download') {
+    const apk = path.join(__dirname, 'public', 'VOID.apk');
+    if (fs.existsSync(apk)) {
+      res.writeHead(200, {
+        'content-type': 'application/vnd.android.package-archive',
+        'content-disposition': 'attachment; filename="VOID.apk"',
+        'content-length': fs.statSync(apk).size,
+        'x-content-type-options': 'nosniff'
+      });
+      res.on('finish', () => { downloads.n++; downloads.last = new Date().toISOString(); console.log('APK-Download abgeschlossen (seit Start: ' + downloads.n + ')'); });
+      return fs.createReadStream(apk).on('error', () => res.destroy()).pipe(res);
+    }
+    const link = process.env.VOID_APK_URL || '';
+    if (/^https:\/\//.test(link)) {
+      downloads.n++; downloads.last = new Date().toISOString();
+      console.log('APK-Link geöffnet (seit Start: ' + downloads.n + ')');
+      res.writeHead(302, { location: link });
+      return res.end();
+    }
+    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+    return res.end('Keine APK hinterlegt.');
+  }
+  if (route === '/stats') {
+    const key = process.env.VOID_STATS_KEY || '';
+    const given = new URL(req.url, 'http://x').searchParams.get('key') || '';
+    const ok = key && given.length === key.length && crypto.timingSafeEqual(Buffer.from(given), Buffer.from(key));
+    if (!ok) { res.writeHead(404, { 'content-type': 'text/plain' }); return res.end('Not found'); }
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    return res.end(JSON.stringify({ apkDownloads: downloads.n, last: downloads.last, since: startedAt }));
+  }
+  const url = (req.url || '/').split('?')[0];
+  if (url === '/VOID.apk') {
+    const ext = process.env.VOID_APK_URL; // optional: APK liegt z. B. bei GitHub Releases
+    if (ext && /^https:\/\//.test(ext)) {
+      stats.apk++;
+      console.log('APK-Download (Weiterleitung)', new Date().toISOString());
+      res.writeHead(302, { location: ext, 'cache-control': 'no-store' });
+      return res.end();
+    }
+    const f = path.join(__dirname, 'public', 'VOID.apk');
+    return fs.stat(f, (err, st) => {
+      if (err || !st.isFile()) { res.writeHead(404, { 'content-type': 'text/plain' }); return res.end('APK nicht vorhanden'); }
+      res.writeHead(200, {
+        'content-type': 'application/vnd.android.package-archive', 'content-length': st.size,
+        'content-disposition': 'attachment; filename="VOID.apk"', 'cache-control': 'no-store'
+      });
+      const s = fs.createReadStream(f);
+      s.on('error', () => res.destroy());
+      res.on('finish', () => { stats.apk++; console.log('APK-Download abgeschlossen', new Date().toISOString()); });
+      s.pipe(res);
+    });
+  }
+  if (url === '/stats') {
+    const key = String(process.env.VOID_STATS_KEY || '');
+    const given = String(new URL(req.url, 'http://x').searchParams.get('key') || '');
+    const ok = key && given.length === key.length && crypto.timingSafeEqual(Buffer.from(given), Buffer.from(key));
+    if (!ok) { res.writeHead(404, { 'content-type': 'text/plain' }); return res.end('Not found'); }
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    return res.end(JSON.stringify({ apkDownloads: stats.apk, since: stats.since }));
+  }
   const files = { '/': ['index.html', 'text/html; charset=utf-8'], '/index.html': ['index.html', 'text/html; charset=utf-8'], '/icon.png': ['icon.png', 'image/png'] };
   const hit = files[(req.url || '/').split('?')[0]];
   if (hit) {
     return fs.readFile(path.join(__dirname, 'public', hit[0]), (err, data) => {
       if (err) { res.writeHead(404, { 'content-type': 'text/plain' }); return res.end('Not found'); }
-      res.writeHead(200, { 'content-type': hit[1], 'cache-control': 'no-cache' });
+      const headers = {
+        'content-type': hit[1], 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff',
+        'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY',
+        'permissions-policy': 'camera=(self), microphone=(self), geolocation=()'
+      };
+      if (hit[0] === 'index.html') headers['content-security-policy'] = cspFor(data.toString('utf8'));
+      res.writeHead(200, headers);
       res.end(data);
     });
   }
@@ -100,8 +180,10 @@ function removeSocket(ws) {
 }
 
 wss.on('connection', (ws, req) => {
+  // Render sitzt hinter Cloudflare: cf-connecting-ip wird dort gesetzt und lässt sich vom Client nicht fälschen.
+  const cf = String(req.headers['cf-connecting-ip'] || '').trim();
   const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-  const ip = fwd || req.socket.remoteAddress || 'unknown';
+  const ip = cf || fwd || req.socket.remoteAddress || 'unknown';
   const count = ipCounts.get(ip) || 0;
   if (count >= MAX_CONNECTIONS_PER_IP) {
     send(ws, { type: 'error', message: 'Zu viele gleichzeitige Verbindungen von dieser IP.' });
@@ -116,6 +198,13 @@ wss.on('connection', (ws, req) => {
   });
 
   ws.on('message', raw => {
+    // Flut-Schutz: höchstens 400 Nachrichten pro 10 s und Verbindung
+    const m0 = socketMeta.get(ws);
+    const t0 = Date.now();
+    if (m0) {
+      if (t0 - (m0.winStart || 0) > 10000) { m0.winStart = t0; m0.cnt = 0; }
+      if (++m0.cnt > 400) return ws.close(1008, 'rate limit');
+    }
     let msg;
     try { msg = JSON.parse(raw.toString()); } catch { return send(ws, { type: 'error', message: 'Ungültiges Datenformat.' }); }
     const meta = socketMeta.get(ws);
@@ -160,12 +249,15 @@ wss.on('connection', (ws, req) => {
     if (msg.type === 'join_word') {
       if (meta.code) return send(ws, { type: 'error', message: 'Diese Verbindung ist bereits in einer Gruppe.' });
       const f = failures.get(meta.ip);
+      if (globalFails.until > Date.now()) return send(ws, { type: 'error', message: 'Zu viele Versuche. Bitte später erneut versuchen.' });
       if (f && f.until > Date.now()) return send(ws, { type: 'error', message: 'Zu viele Versuche. Bitte später erneut versuchen.' });
       const word = String(msg.word || '').trim().toLowerCase().replace(/\s+/g, ' ');
       const max = WORDS.get(word);
       if (max === undefined) {
         const n = ((f && f.n) || 0) + 1;
         failures.set(meta.ip, { n, until: n >= 5 ? Date.now() + 10 * 60 * 1000 : 0 });
+        if (Date.now() - globalFails.start > 600000) { globalFails.start = Date.now(); globalFails.n = 0; }
+        if (++globalFails.n >= 100) { globalFails.until = Date.now() + 10 * 60 * 1000; globalFails.n = 0; }
         return send(ws, { type: 'error', message: 'Ungültig.' });
       }
       failures.delete(meta.ip);
