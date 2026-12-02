@@ -29,8 +29,6 @@ const rooms = new Map(); // code -> { members: Map(id -> ws), max, expiresAt }
 const socketMeta = new WeakMap();
 const ipCounts = new Map();
 
-const stats = { apk: 0, since: new Date().toISOString() }; // nur im RAM: geht bei Neustart/Deploy verloren
-
 // Beitritt zu einem Codewort-Raum. Ist er voll, werden stumme (tote) Verbindungen, z. B. nach beendeter App,
 // angepingt und nach 1,5 s entfernt, bevor der Beitritt abgelehnt wird.
 function enterWordRoom(ws, meta, code, max, prev, retried) {
@@ -108,36 +106,6 @@ const server = http.createServer((req, res) => {
     if (!ok) { res.writeHead(404, { 'content-type': 'text/plain' }); return res.end('Not found'); }
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
     return res.end(JSON.stringify({ apkDownloads: downloads.n, last: downloads.last, since: startedAt }));
-  }
-  const url = (req.url || '/').split('?')[0];
-  if (url === '/VOID.apk') {
-    const ext = process.env.VOID_APK_URL; // optional: APK liegt z. B. bei GitHub Releases
-    if (ext && /^https:\/\//.test(ext)) {
-      stats.apk++;
-      console.log('APK-Download (Weiterleitung)', new Date().toISOString());
-      res.writeHead(302, { location: ext, 'cache-control': 'no-store' });
-      return res.end();
-    }
-    const f = path.join(__dirname, 'public', 'VOID.apk');
-    return fs.stat(f, (err, st) => {
-      if (err || !st.isFile()) { res.writeHead(404, { 'content-type': 'text/plain' }); return res.end('APK nicht vorhanden'); }
-      res.writeHead(200, {
-        'content-type': 'application/vnd.android.package-archive', 'content-length': st.size,
-        'content-disposition': 'attachment; filename="VOID.apk"', 'cache-control': 'no-store'
-      });
-      const s = fs.createReadStream(f);
-      s.on('error', () => res.destroy());
-      res.on('finish', () => { stats.apk++; console.log('APK-Download abgeschlossen', new Date().toISOString()); });
-      s.pipe(res);
-    });
-  }
-  if (url === '/stats') {
-    const key = String(process.env.VOID_STATS_KEY || '');
-    const given = String(new URL(req.url, 'http://x').searchParams.get('key') || '');
-    const ok = key && given.length === key.length && crypto.timingSafeEqual(Buffer.from(given), Buffer.from(key));
-    if (!ok) { res.writeHead(404, { 'content-type': 'text/plain' }); return res.end('Not found'); }
-    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-    return res.end(JSON.stringify({ apkDownloads: stats.apk, since: stats.since }));
   }
   const files = { '/': ['index.html', 'text/html; charset=utf-8'], '/index.html': ['index.html', 'text/html; charset=utf-8'], '/icon.png': ['icon.png', 'image/png'] };
   const hit = files[(req.url || '/').split('?')[0]];
