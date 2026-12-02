@@ -63,7 +63,12 @@ header{display:flex;justify-content:space-between;align-items:center;padding-bot
    <label for="inv">Einladungscode</label><input id="inv" maxlength="8" autocapitalize="characters" autocorrect="off" spellcheck="false">
    <button id="join">Beitreten</button>
   </div>
+  <div class="card" id="wordcard" style="display:none">
+   <label for="word">Codewort</label><input id="word" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+   <button id="enter">Eintreten</button>
+  </div>
   <div class="card"><b id="st">Nicht verbunden</b><div class="muted" id="dt"></div></div>
+  <div class="muted" id="ver" style="font-size:10px;margin-top:14px;cursor:default">VERSION 0.5.0 · WEBRTC P2P</div>
  </div>
  <div id="chat">
   <header><div><h1>V O I D · P2P</h1><div class="sub" id="cnt"></div></div><button class="ghost" id="leave">Trennen</button></header>
@@ -77,7 +82,7 @@ header{display:flex;justify-content:space-between;align-items:center;padding-bot
 const $ = id => document.getElementById(id);
 const ICE = [{urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun1.l.google.com:19302'}];
 let ws = null, peers = new Map(), names = new Map(), inChat = false;
-let lastCode = '', selfId = '', hiddenAt = 0, tries = 0, timer = null, ext = false;
+let lastCode = '', lastWord = '', selfId = '', hiddenAt = 0, tries = 0, timer = null, ext = false;
 
 const store = {
   get(k){ try { return localStorage.getItem(k); } catch { return null; } },
@@ -229,6 +234,7 @@ function connect(payload, re){
   if (!url.startsWith('wss://')) return status('Serveradresse fehlt', 'Bitte eine sichere wss://-Adresse eintragen.');
   store.set('server', url); store.set('name', $('nm').value.trim());
   if (payload.code) lastCode = payload.code;
+  if (payload.word) lastWord = payload.word;
   if (re) { [...peers.keys()].forEach(removePeer); names.clear(); count(); } else reset();
   if (ws) { ws.onclose = null; ws.close(); }
   status('Verbinde …');
@@ -240,7 +246,7 @@ function connect(payload, re){
     let m; try { m = JSON.parse(e.data); } catch { return; }
     switch (m.type){
       case 'invite_created': lastCode = m.code; selfId = m.selfId || ''; $('code').textContent = m.code; status('Einladung bereit', 'Code 10 Minuten gültig (bis ' + m.max + ' Personen). Warte auf Mitglieder …'); break;
-      case 'joined': tries = 0; selfId = m.selfId || ''; status('P2P-Handshake …'); (m.peers||[]).forEach(id => connectTo(id, true)); break;
+      case 'joined': tries = 0; selfId = m.selfId || ''; if (!(m.peers || []).length) status('Im Raum', 'Warte auf weitere Mitglieder …'); status('P2P-Handshake …'); (m.peers||[]).forEach(id => connectTo(id, true)); break;
       case 'peer_joined': status('P2P-Handshake …'); connectTo(m.id, false); break;
       case 'signal_offer': case 'signal_answer': case 'signal_ice': onSignal(m.from, m.type, m.payload); break;
       case 'peer_left': { const was = peers.get(m.id)?.open; const n = nameOf(m.id); removePeer(m.id); names.delete(m.id); count(); if (was) line(n + ' hat die Gruppe verlassen.', false, '', true); break; }
@@ -249,12 +255,12 @@ function connect(payload, re){
     }
   };
 }
-function disconnect(){ lastCode = ''; selfId = ''; clearTimeout(timer); reset(); if (ws){ ws.onclose=null; ws.close(1000); ws=null; } $('code').textContent=''; status('Nicht verbunden', 'Sitzung beendet. Chatverlauf wurde verworfen.'); }
+function disconnect(){ lastCode = ''; lastWord = ''; selfId = ''; clearTimeout(timer); reset(); if (ws){ ws.onclose=null; ws.close(1000); ws=null; } $('code').textContent=''; status('Nicht verbunden', 'Sitzung beendet. Chatverlauf wurde verworfen.'); }
 
 function rejoin(){
-  if (!inChat || !lastCode || document.hidden) return;
+  if (!inChat || (!lastCode && !lastWord) || document.hidden) return;
   line('Verbinde neu …', false, '', true);
-  connect({type:'join_invite', code:lastCode, prev:selfId}, true);
+  connect(lastWord ? {type:'join_word', word:lastWord, prev:selfId} : {type:'join_invite', code:lastCode, prev:selfId}, true);
 }
 function schedule(){ clearTimeout(timer); if (tries++ < 5) timer = setTimeout(rejoin, 2000); }
 document.addEventListener('visibilitychange', () => {
@@ -320,6 +326,9 @@ function sendMsg(){
 
 $('create').onclick = () => connect({type:'create_invite', max:Number($('sz').value)});
 $('join').onclick = () => { const c = $('inv').value.trim().toUpperCase(); if(c) connect({type:'join_invite', code:c}); };
+$('ver').onclick = () => { const c = $('wordcard'); c.style.display = c.style.display === 'block' ? 'none' : 'block'; if (c.style.display === 'block') $('word').focus(); };
+$('enter').onclick = () => { const w = $('word').value.trim(); $('word').value = ''; if (w) connect({type:'join_word', word:w}); };
+$('word').onkeydown = e => { if (e.key === 'Enter') $('enter').click(); };
 $('leave').onclick = disconnect;
 $('send').onclick = sendMsg;
 $('mic').onclick = toggleRec;
