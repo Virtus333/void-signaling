@@ -33,7 +33,6 @@ header{display:flex;justify-content:space-between;align-items:center;padding-bot
 .b{max-width:80%;padding:8px 12px;border-radius:14px;background:var(--peer);white-space:pre-wrap;overflow-wrap:anywhere}
 .b.me{align-self:flex-end;background:var(--accent)}
 .b .n{color:var(--accent);font-size:11px;font-weight:700}
-.dl{display:block;text-align:center;background:var(--accent);color:#fff;text-decoration:none;font-weight:700;border-radius:10px;padding:10px;margin-top:10px}
 .b a{color:#D6C2FF;overflow-wrap:anywhere}
 .b img,.b video{max-width:100%;border-radius:8px;display:block}
 #bar .clip{background:var(--panel);padding:10px 12px}
@@ -68,12 +67,6 @@ header{display:flex;justify-content:space-between;align-items:center;padding-bot
   <div class="card" id="wordcard" style="display:none">
    <label for="word">Codewort</label><input id="word" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
    <button id="enter">Eintreten</button>
-  </div>
-  <div class="card" id="appbox" style="display:none"><b>VOID als Android-App</b>
-   <div class="muted">Es gibt VOID auch als eigene App für Android.</div>
-   <a class="dl" href="/VOID.apk" download>App herunterladen (APK)</a>
-   <div class="muted" style="margin-top:8px">Beim Installieren muss Android die Installation aus dieser Quelle erlauben.</div>
-   <button class="ghost" id="appx" style="margin-top:8px">Ausblenden</button>
   </div>
   <div class="card"><b id="st">Nicht verbunden</b><div class="muted" id="dt"></div></div>
   <div class="card" id="apk" style="display:none">📱 VOID gibt es auch als Android-App.<br><a href="/download">APK herunterladen</a>
@@ -354,7 +347,13 @@ function sendMsg(){
 
 $('create').onclick = () => connect({type:'create_invite', max:Number($('sz').value)});
 $('join').onclick = () => { const c = $('inv').value.trim().toUpperCase(); if(c) connect({type:'join_invite', code:c}); };
-$('ver').onclick = () => { const c = $('wordcard'); c.style.display = c.style.display === 'block' ? 'none' : 'block'; if (c.style.display === 'block') $('word').focus(); };
+let verTaps = 0, verTimer = null;
+$('ver').onclick = () => {
+  verTaps++; clearTimeout(verTimer); verTimer = setTimeout(() => { verTaps = 0; }, 2000);
+  if (verTaps < 5) return;
+  verTaps = 0;
+  const c = $('wordcard'); c.style.display = c.style.display === 'block' ? 'none' : 'block'; if (c.style.display === 'block') $('word').focus();
+};
 $('enter').onclick = () => { const w = $('word').value.trim(); $('word').value = ''; if (w) connect({type:'join_word', word:w}); };
 $('word').onkeydown = e => { if (e.key === 'Enter') $('enter').click(); };
 $('seccode').onclick = async () => {
@@ -365,8 +364,6 @@ $('seccode').onclick = async () => {
 };
 if (!/iPhone|iPad|iPod/i.test(navigator.userAgent) && !matchMedia('(display-mode: standalone)').matches && store.get('apkhide') !== '1') $('apk').style.display = 'block';
 $('apkx').onclick = () => { $('apk').style.display = 'none'; store.set('apkhide', '1'); };
-if (/Android/i.test(navigator.userAgent) && store.get('appx') !== '1') $('appbox').style.display = 'block';
-$('appx').onclick = () => { store.set('appx', '1'); $('appbox').style.display = 'none'; };
 $('leave').onclick = disconnect;
 $('send').onclick = sendMsg;
 $('mic').onclick = toggleRec;
