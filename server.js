@@ -12,6 +12,16 @@ const INVITE_TTL_MS = 10 * 60 * 1000;
 const MAX_CONNECTIONS_PER_IP = 8;
 const MIN_ROOM_SIZE = 2;
 const MAX_ROOM_SIZE = 6; // Mesh: jedes Mitglied hält N-1 Verbindungen
+// Codewörter (Türsteher): VOID_WORDS="mein geheimer satz=6;anderer satz=4" (Zahl = max. Gruppengröße, optional)
+const WORDS = new Map();
+for (const part of String(process.env.VOID_WORDS || '').split(';')) {
+  const i = part.lastIndexOf('=');
+  const word = (i > 0 ? part.slice(0, i) : part).trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!word) continue;
+  const n = i > 0 ? Number(part.slice(i + 1)) : NaN;
+  WORDS.set(word, Number.isFinite(n) ? Math.min(MAX_ROOM_SIZE, Math.max(MIN_ROOM_SIZE, Math.floor(n))) : MAX_ROOM_SIZE);
+}
+const failures = new Map(); // ip -> { n, until }
 const rooms = new Map(); // code -> { members: Map(id -> ws), max, expiresAt }
 const socketMeta = new WeakMap();
 const ipCounts = new Map();
@@ -60,7 +70,7 @@ function leaveRoom(ws) {
   const room = rooms.get(meta.code);
   if (room) {
     room.members.delete(meta.id);
-    if (room.members.size > 0) room.expiresAt = Date.now() + INVITE_TTL_MS; // Wiederbeitritt nach Verbindungsabbruch
+    if (room.members.size > 0 && !room.word) room.expiresAt = Date.now() + INVITE_TTL_MS; // Wiederbeitritt nach Verbindungsabbruch
     for (const other of room.members.values()) send(other, { type: 'peer_left', id: meta.id });
     if (room.members.size === 0) rooms.delete(meta.code);
   }
@@ -90,7 +100,8 @@ function removeSocket(ws) {
 }
 
 wss.on('connection', (ws, req) => {
-  const ip = req.socket.remoteAddress || 'unknown';
+  const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  const ip = fwd || req.socket.remoteAddress || 'unknown';
   const count = ipCounts.get(ip) || 0;
   if (count >= MAX_CONNECTIONS_PER_IP) {
     send(ws, { type: 'error', message: 'Zu viele gleichzeitige Verbindungen von dieser IP.' });
@@ -133,6 +144,36 @@ wss.on('connection', (ws, req) => {
         return send(ws, { type: 'error', message: 'Einladung ungültig oder abgelaufen.' });
       }
       if (isRejoin) evictMember(room, prev);
+      if (room.members.size >= room.max) return send(ws, { type: 'error', message: 'Die Gruppe ist bereits voll.' });
+      const id = makeId();
+      const existing = Array.from(room.members.keys());
+      room.members.set(id, ws);
+      meta.code = code;
+      meta.id = id;
+      send(ws, { type: 'joined', selfId: id, peers: existing, max: room.max });
+      for (const other of room.members.values()) {
+        if (other !== ws) send(other, { type: 'peer_joined', id });
+      }
+      return;
+    }
+
+    if (msg.type === 'join_word') {
+      if (meta.code) return send(ws, { type: 'error', message: 'Diese Verbindung ist bereits in einer Gruppe.' });
+      const f = failures.get(meta.ip);
+      if (f && f.until > Date.now()) return send(ws, { type: 'error', message: 'Zu viele Versuche. Bitte später erneut versuchen.' });
+      const word = String(msg.word || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      const max = WORDS.get(word);
+      if (max === undefined) {
+        const n = ((f && f.n) || 0) + 1;
+        failures.set(meta.ip, { n, until: n >= 5 ? Date.now() + 10 * 60 * 1000 : 0 });
+        return send(ws, { type: 'error', message: 'Ungültig.' });
+      }
+      failures.delete(meta.ip);
+      const code = 'w_' + crypto.createHash('sha256').update(word).digest('hex').slice(0, 16);
+      let room = rooms.get(code);
+      if (!room) { room = { members: new Map(), max, expiresAt: Infinity, word: true }; rooms.set(code, room); }
+      const prev = String(msg.prev || '');
+      if (prev && room.members.has(prev)) evictMember(room, prev);
       if (room.members.size >= room.max) return send(ws, { type: 'error', message: 'Die Gruppe ist bereits voll.' });
       const id = makeId();
       const existing = Array.from(room.members.keys());
