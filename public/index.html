@@ -64,6 +64,30 @@ header{display:flex;justify-content:space-between;align-items:center;padding-bot
    <label for="inv">Einladungscode</label><input id="inv" maxlength="8" autocapitalize="characters" autocorrect="off" spellcheck="false">
    <button id="join">Beitreten</button>
   </div>
+  <div id="invbox" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.72);align-items:center;justify-content:center;z-index:50;padding:16px">
+   <div class="card" style="max-width:420px;width:100%;max-height:90vh;overflow:auto;text-align:center">
+    <b>Einladung</b>
+    <div class="muted">Zeige diesen Code der Person, die beitreten soll. Sie scannt ihn mit der Kamera-App, kopiert den Text und fügt ihn in VOID unter „Große Gruppe“ ein.</div>
+    <canvas id="qr" style="max-width:100%;background:#fff;border-radius:8px;margin:10px auto;display:block"></canvas>
+    <button id="invshare" class="ghost">Teilen</button> <button id="invcopy" class="ghost">Kopieren</button> <button id="invclose">Schließen</button>
+   </div>
+  </div>
+  <div id="mem" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.72);align-items:center;justify-content:center;z-index:50;padding:16px">
+   <div class="card" style="max-width:520px;width:100%;max-height:85vh;overflow:auto">
+    <b>Mitglieder &amp; Prüfnummern</b>
+    <div class="muted">Vergleicht die Prüfnummer mit der Person selbst (z. B. am Telefon). Stimmt sie überein, ist die Person echt.</div>
+    <div id="memlist"></div>
+    <button id="memclose">Schließen</button>
+   </div>
+  </div>
+  <div class="card">
+   <b>Große Gruppe (verschlüsselt)</b>
+   <div class="muted">Bis 200 Personen. Jede Person hat eigene Schlüssel, jede Nachricht einen neuen Schlüssel, der Server sieht nur Chiffretext. Der Gründer kann Mitglieder entfernen.</div>
+   <button id="rcreate">Große Gruppe erstellen</button>
+   <label for="rinv">Gruppen-Einladung einfügen</label><input id="rinv" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false">
+   <button id="rpaste" class="ghost">Aus Zwischenablage einfügen</button>
+   <button id="rjoin">Gruppe beitreten</button>
+  </div>
   <div class="card" id="wordcard" style="display:none">
    <label for="word">Codewort</label><input id="word" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
    <button id="enter">Eintreten</button>
@@ -72,10 +96,10 @@ header{display:flex;justify-content:space-between;align-items:center;padding-bot
   <div class="card" id="apk" style="display:none">📱 VOID gibt es auch als Android-App.<br><a href="/download">APK herunterladen</a>
    <div class="muted" style="margin-top:6px">Beim Installieren fragt Android nach der Erlaubnis für Apps aus unbekannten Quellen.</div>
    <button class="ghost" id="apkx" style="margin-top:8px">Ausblenden</button></div>
-  <div class="muted" id="ver" style="font-size:10px;margin-top:14px;cursor:default">VERSION 0.5.0 · WEBRTC P2P</div>
+  <div class="muted" id="ver" style="font-size:10px;margin-top:14px;cursor:default">VERSION 0.7.1 · P2P + GRUPPEN-RELAY MIT EIGENEN SCHLÜSSELN</div>
  </div>
  <div id="chat">
-  <header><div><h1>V O I D · P2P</h1><div class="sub" id="cnt"></div></div><div style="display:flex;gap:6px"><button class="ghost" id="seccode" title="Sicherheitscode">🔒</button><button class="ghost" id="leave">Trennen</button></div></header>
+  <header><div><h1>V O I D · P2P</h1><div class="sub" id="cnt"></div></div><div style="display:flex;gap:6px"><button class="ghost" id="rshare" title="Einladung teilen" style="display:none">🔗</button><button class="ghost" id="seccode" title="Sicherheitscode">🔒</button><button class="ghost" id="leave">Trennen</button></div></header>
   <div id="log"></div>
   <div id="bar"><button class="clip" id="clip" title="Datei senden">📎</button><button class="clip" id="mic" title="Sprachnachricht">🎤</button><button class="clip" id="cam" title="Foto aufnehmen">📷</button><input type="file" id="file" hidden><input type="file" id="camin" accept="image/*" capture="environment" hidden><input id="msg" placeholder="Nachricht" autocomplete="off" enterkeyhint="send"><button id="send">Senden</button></div>
  </div>
@@ -87,6 +111,375 @@ const $ = id => document.getElementById(id);
 const ICE = [{urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun1.l.google.com:19302'}];
 let ws = null, peers = new Map(), names = new Map(), inChat = false;
 let lastCode = '', lastWord = '', selfId = '', hiddenAt = 0, tries = 0, timer = null, ext = false;
+let relay = null; // laufende große Gruppe (Instanz von Group) oder null
+// <QR>
+// Kleiner QR-Code-Erzeuger (Byte-Modus, Fehlerkorrektur M, Version 1 bis 10), ohne Bibliothek.
+const QR_ECC = [-1, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26];  // Korrekturbytes pro Block (M)
+const QR_BLK = [-1, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5];             // Anzahl Blöcke (M)
+function qrRawModules(v){
+  let r = (16 * v + 128) * v + 64;
+  if (v >= 2){ const n = Math.floor(v / 7) + 2; r -= (25 * n - 10) * n - 55; if (v >= 7) r -= 36; }
+  return r;
+}
+const qrDataWords = v => Math.floor(qrRawModules(v) / 8) - QR_ECC[v] * QR_BLK[v];
+function qrMul(x, y){ let z = 0; for (let i = 7; i >= 0; i--){ z = (z << 1) ^ ((z >>> 7) * 0x11D); z ^= ((y >>> i) & 1) * x; } return z; }
+function qrDivisor(deg){
+  const r = new Array(deg).fill(0); r[deg - 1] = 1; let root = 1;
+  for (let i = 0; i < deg; i++){ for (let j = 0; j < deg; j++){ r[j] = qrMul(r[j], root); if (j + 1 < deg) r[j] ^= r[j + 1]; } root = qrMul(root, 2); }
+  return r;
+}
+function qrRemainder(data, div){
+  const r = div.map(() => 0);
+  for (const b of data){ const f = b ^ r.shift(); r.push(0); div.forEach((c, i) => { r[i] ^= qrMul(c, f); }); }
+  return r;
+}
+/** Gibt eine Matrix aus true (dunkel) und false (hell) zurück, oder null, wenn der Text zu lang ist. */
+function qrEncode(text){
+  const bytes = Array.from(new TextEncoder().encode(text));
+  let ver = 1;
+  for (; ver <= 10; ver++) if (4 + (ver < 10 ? 8 : 16) + bytes.length * 8 <= qrDataWords(ver) * 8) break;
+  if (ver > 10) return null;
+  const bits = [];
+  const put = (val, n) => { for (let i = n - 1; i >= 0; i--) bits.push((val >>> i) & 1); };
+  put(4, 4); put(bytes.length, ver < 10 ? 8 : 16); bytes.forEach(b => put(b, 8));
+  const cap = qrDataWords(ver) * 8;
+  for (let i = 0; i < 4 && bits.length < cap; i++) bits.push(0);
+  while (bits.length % 8) bits.push(0);
+  const data = [];
+  for (let i = 0; i < bits.length; i += 8) data.push(parseInt(bits.slice(i, i + 8).join(''), 2));
+  for (let pad = 0xEC; data.length < qrDataWords(ver); pad ^= 0xEC ^ 0x11) data.push(pad);
+  // Fehlerkorrektur und Verschachtelung
+  const nb = QR_BLK[ver], el = QR_ECC[ver], raw = Math.floor(qrRawModules(ver) / 8), ns = nb - raw % nb, sl = Math.floor(raw / nb);
+  const div = qrDivisor(el), blocks = [];
+  for (let i = 0, k = 0; i < nb; i++){
+    const dat = data.slice(k, k + sl - el + (i < ns ? 0 : 1)); k += dat.length;
+    const ecc = qrRemainder(dat, div); if (i < ns) dat.push(0); blocks.push(dat.concat(ecc));
+  }
+  const words = [];
+  for (let i = 0; i < blocks[0].length; i++) blocks.forEach((b, j) => { if (i !== sl - el || j >= ns) words.push(b[i]); });
+  // Matrix aufbauen
+  const size = ver * 4 + 17, mods = [], fn = [];
+  for (let y = 0; y < size; y++){ mods.push(new Array(size).fill(false)); fn.push(new Array(size).fill(false)); }
+  const setFn = (x, y, d) => { mods[y][x] = d; fn[y][x] = true; };
+  for (let i = 0; i < size; i++){ setFn(6, i, i % 2 === 0); setFn(i, 6, i % 2 === 0); }
+  const finder = (cx, cy) => { for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++){ const d = Math.max(Math.abs(dx), Math.abs(dy)), x = cx + dx, y = cy + dy; if (x >= 0 && x < size && y >= 0 && y < size) setFn(x, y, d !== 2 && d !== 4); } };
+  finder(3, 3); finder(size - 4, 3); finder(3, size - 4);
+  const na = ver === 1 ? 0 : Math.floor(ver / 7) + 2, pos = [];
+  if (na){ const step = Math.ceil((ver * 4 + 4) / (na * 2 - 2)) * 2; pos.push(6); for (let p = size - 7; pos.length < na; p -= step) pos.splice(1, 0, p); }
+  for (let i = 0; i < na; i++) for (let j = 0; j < na; j++){
+    if ((i === 0 && j === 0) || (i === 0 && j === na - 1) || (i === na - 1 && j === 0)) continue;
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) setFn(pos[i] + dx, pos[j] + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+  }
+  const bit = (v, i) => ((v >>> i) & 1) !== 0;
+  const formatBits = mask => {
+    const d = mask; let r = d; for (let i = 0; i < 10; i++) r = (r << 1) ^ ((r >>> 9) * 0x537);
+    const b = ((d << 10) | r) ^ 0x5412;
+    for (let i = 0; i <= 5; i++) setFn(8, i, bit(b, i));
+    setFn(8, 7, bit(b, 6)); setFn(8, 8, bit(b, 7)); setFn(7, 8, bit(b, 8));
+    for (let i = 9; i < 15; i++) setFn(14 - i, 8, bit(b, i));
+    for (let i = 0; i < 8; i++) setFn(size - 1 - i, 8, bit(b, i));
+    for (let i = 8; i < 15; i++) setFn(8, size - 15 + i, bit(b, i));
+    setFn(8, size - 8, true);
+  };
+  formatBits(0);
+  if (ver >= 7){
+    let r = ver; for (let i = 0; i < 12; i++) r = (r << 1) ^ ((r >>> 11) * 0x1F25);
+    const b = (ver << 12) | r;
+    for (let i = 0; i < 18; i++){ const a = size - 11 + i % 3, c = Math.floor(i / 3), d = bit(b, i); setFn(a, c, d); setFn(c, a, d); }
+  }
+  // Datenbits im Zickzack
+  let bi = 0;
+  for (let right = size - 1; right >= 1; right -= 2){
+    if (right === 6) right = 5;
+    for (let vert = 0; vert < size; vert++) for (let j = 0; j < 2; j++){
+      const x = right - j, up = ((right + 1) & 2) === 0, y = up ? size - 1 - vert : vert;
+      if (!fn[y][x] && bi < words.length * 8){ mods[y][x] = bit(words[bi >>> 3], 7 - (bi & 7)); bi++; }
+    }
+  }
+  const applyMask = m => {
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++){
+      let inv;
+      switch (m){
+        case 0: inv = (x + y) % 2 === 0; break; case 1: inv = y % 2 === 0; break; case 2: inv = x % 3 === 0; break; case 3: inv = (x + y) % 3 === 0; break;
+        case 4: inv = (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0; break; case 5: inv = x * y % 2 + x * y % 3 === 0; break;
+        case 6: inv = (x * y % 2 + x * y % 3) % 2 === 0; break; default: inv = ((x + y) % 2 + x * y % 3) % 2 === 0;
+      }
+      if (!fn[y][x] && inv) mods[y][x] = !mods[y][x];
+    }
+  };
+  const penalty = () => {
+    let s = 0;
+    for (let t = 0; t < 2; t++){
+      const g = (a, b) => t ? mods[b][a] : mods[a][b];
+      for (let a = 0; a < size; a++){
+        let run = 1;
+        for (let b = 1; b < size; b++){ if (g(a, b) === g(a, b - 1)){ run++; if (run === 5) s += 3; else if (run > 5) s++; } else run = 1; }
+        for (let b = 0; b + 11 <= size; b++){
+          const w = []; for (let k = 0; k < 11; k++) w.push(g(a, b + k) ? 1 : 0);
+          const j = w.join(''); if (j === '10111010000' || j === '00001011101') s += 40;
+        }
+      }
+    }
+    for (let y = 0; y + 1 < size; y++) for (let x = 0; x + 1 < size; x++){ const c = mods[y][x]; if (c === mods[y][x + 1] && c === mods[y + 1][x] && c === mods[y + 1][x + 1]) s += 3; }
+    let dark = 0; mods.forEach(r => r.forEach(c => { if (c) dark++; }));
+    s += (Math.ceil(Math.abs(dark * 20 - size * size * 10) / (size * size)) - 1) * 10;
+    return s;
+  };
+  let best = 0, bestP = Infinity;
+  for (let m = 0; m < 8; m++){ applyMask(m); formatBits(m); const p = penalty(); if (p < bestP){ bestP = p; best = m; } applyMask(m); }
+  applyMask(best); formatBits(best);
+  return mods;
+}
+/** Zeichnet die Matrix auf ein Canvas (dunkel auf hellem Grund, 4 Module Rand). */
+function qrDraw(canvas, matrix, px){
+  const n = matrix.length, s = Math.max(2, Math.floor(px / (n + 8))); canvas.width = canvas.height = s * (n + 8);
+  const c = canvas.getContext('2d'); c.fillStyle = '#fff'; c.fillRect(0, 0, canvas.width, canvas.height); c.fillStyle = '#000';
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (matrix[y][x]) c.fillRect((x + 4) * s, (y + 4) * s, s, s);
+}
+// </QR>
+// <GROUP-CORE>
+// Gruppenprotokoll v2 (Relay): eigene Schlüssel pro Person, Signaturen, Sender-Ketten (Forward Secrecy), Mitglieder entfernen.
+// Der Server leitet nur undurchsichtige Pakete weiter. Alle Schlüssel leben nur im Arbeitsspeicher.
+const GA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const te = new TextEncoder(), td = new TextDecoder();
+const rnd = n => crypto.getRandomValues(new Uint8Array(n));
+const cat = (...a) => { let n = 0; a.forEach(x => n += x.length); const o = new Uint8Array(n); let p = 0; a.forEach(x => { o.set(x, p); p += x.length; }); return o; };
+const u16 = n => Uint8Array.of(n >> 8 & 255, n & 255);
+const u32 = n => Uint8Array.of(n >>> 24 & 255, n >>> 16 & 255, n >>> 8 & 255, n & 255);
+const toHex = u => [...u].map(x => x.toString(16).padStart(2, '0')).join('').toUpperCase();
+const fromHex = h => { const u = new Uint8Array(h.length / 2); for (let i = 0; i < u.length; i++) u[i] = parseInt(h.substr(i * 2, 2), 16); return u; };
+function b64(u){ let s = ''; for (let i = 0; i < u.length; i += 4000) s += String.fromCharCode.apply(null, u.subarray(i, i + 4000)); return btoa(s); }
+function unb64(t){ try { const b = atob(t), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; } catch { return new Uint8Array(0); } }
+async function hmac(key, byte){
+  const k = await crypto.subtle.importKey('raw', key, {name:'HMAC', hash:'SHA-256'}, false, ['sign']);
+  return new Uint8Array(await crypto.subtle.sign('HMAC', k, Uint8Array.of(byte)));
+}
+async function hkdf(ikm, salt, info, len){
+  const k = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
+  return new Uint8Array(await crypto.subtle.deriveBits({name:'HKDF', hash:'SHA-256', salt: te.encode(salt), info: te.encode(info)}, k, len * 8));
+}
+async function gcmEnc(key, iv, aad, pt){
+  const k = await crypto.subtle.importKey('raw', key, 'AES-GCM', false, ['encrypt']);
+  return new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM', iv, additionalData: aad}, k, pt));
+}
+async function gcmDec(key, iv, aad, ct){
+  try {
+    const k = await crypto.subtle.importKey('raw', key, 'AES-GCM', false, ['decrypt']);
+    return new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM', iv, additionalData: aad}, k, ct));
+  } catch { return null; }
+}
+const ecSign = async (priv, data) => new Uint8Array(await crypto.subtle.sign({name:'ECDSA', hash:'SHA-256'}, priv, data)); // 64 Byte r||s
+async function ecVerify(raw, sig, data){
+  try {
+    if (sig.length !== 64) return false;
+    const k = await crypto.subtle.importKey('raw', raw, {name:'ECDSA', namedCurve:'P-256'}, false, ['verify']);
+    return await crypto.subtle.verify({name:'ECDSA', hash:'SHA-256'}, k, sig, data);
+  } catch { return false; }
+}
+const keyFp = async sRaw => toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', sRaw)).subarray(0, 8));
+
+class Group {
+  /** o: {code, J, founderFp, name(), send(b64, toServerId|null), onContent(fp, member, obj), onChange(), say(text)} */
+  constructor(o){
+    this.code = o.code; this.J = o.J; this.founderFp = o.founderFp || '';
+    this.name = o.name; this.send = o.send; this.onContent = o.onContent; this.onChange = o.onChange || (() => {}); this.say = o.say || (() => {});
+    this.members = new Map(); this.idToFp = new Map(); this.rx = new Map(); this.pending = new Map();
+    this.banned = new Set(); this.sent = new Set(); this.epoch = 0; this.joinedAt = 0; this.q = Promise.resolve();
+  }
+  static newCode(){ let c = ''; for (const x of rnd(8)) c += GA[x % 32]; return c; }
+  static parseInvite(t){
+    const c = String(t).toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (c.length !== 56) return null;
+    const code = c.slice(0, 8), jh = c.slice(8, 40), fp = c.slice(40);
+    if ([...code].some(x => !GA.includes(x)) || !/^[0-9A-F]{32}$/.test(jh) || !/^[0-9A-F]{16}$/.test(fp)) return null;
+    return {code, J: fromHex(jh), founderFp: fp};
+  }
+  run(fn){ const p = this.q.then(fn); this.q = p.catch(() => {}); return p; }
+  async init(){
+    const s = await crypto.subtle.generateKey({name:'ECDSA', namedCurve:'P-256'}, false, ['sign', 'verify']);
+    const d = await crypto.subtle.generateKey({name:'ECDH', namedCurve:'P-256'}, false, ['deriveBits']);
+    this.sPriv = s.privateKey; this.dPriv = d.privateKey;
+    this.sRaw = new Uint8Array(await crypto.subtle.exportKey('raw', s.publicKey));
+    this.dRaw = new Uint8Array(await crypto.subtle.exportKey('raw', d.publicKey));
+    this.fp = await keyFp(this.sRaw);
+    if (!this.founderFp) this.founderFp = this.fp;
+    this.kj = await hkdf(this.J, 'void-join-v2', this.code, 32);
+    this.chain = {epoch: 0, ck: rnd(32), idx: 0};
+  }
+  get isFounder(){ return this.fp === this.founderFp; }
+  inviteText(){ return this.code + '-' + toHex(this.J) + '-' + this.founderFp; }
+
+  // --- Anmeldung -------------------------------------------------------------------------
+  onJoined(){ return this.run(async () => {
+    this.members.clear(); this.idToFp.clear(); this.rx.clear(); this.pending.clear(); this.sent.clear();
+    this.joinedAt = Date.now(); this.onChange();
+    await this.sendHello(false, null);
+  }); }
+  async sendHello(reply, to){
+    const n = String(this.name() || 'Gast').trim().slice(0, 20) || 'Gast';
+    const sig = await ecSign(this.sPriv, te.encode(`void-hello|${this.code}|${b64(this.sRaw)}|${b64(this.dRaw)}|${n}`));
+    const pt = te.encode(JSON.stringify({n, sp: b64(this.sRaw), dp: b64(this.dRaw), e: this.epoch, r: reply ? 1 : 0, sig: b64(sig)}));
+    const iv = rnd(12);
+    const ct = await gcmEnc(this.kj, iv, te.encode(this.code), pt);
+    return this.send(b64(cat(Uint8Array.of(1), iv, ct)), to);
+  }
+  receive(fromId, d){ return this.run(async () => {
+    const u = unb64(d); if (u.length < 30) return;
+    if (u[0] === 1) await this.onHello(fromId, u);
+    else if (u[0] === 2) await this.onDirect(fromId, u);
+    else if (u[0] === 3) await this.onGroup(u, false);
+  }); }
+  peerLeft(id){ return this.run(async () => {
+    const fp = this.idToFp.get(id); this.idToFp.delete(id);
+    const m = fp && this.members.get(fp);
+    if (!m || m.serverId !== id) return;
+    this.members.delete(fp); this.pending.delete(fp); this.sent.delete(fp);
+    for (const k of [...this.rx.keys()]) if (k.startsWith(fp + ':')) this.rx.delete(k);
+    this.say(`${m.name} hat die Gruppe verlassen.`); this.onChange();
+  }); }
+
+  async onHello(fromId, u){
+    const pt = await gcmDec(this.kj, u.subarray(1, 13), te.encode(this.code), u.subarray(13)); if (!pt) return;
+    let j; try { j = JSON.parse(td.decode(pt)); } catch { return; }
+    const sp = unb64(String(j.sp || '')), dp = unb64(String(j.dp || ''));
+    if (sp.length !== 65 || dp.length !== 65) return;
+    const rawName = String(j.n || '');
+    if (!(await ecVerify(sp, unb64(String(j.sig || '')), te.encode(`void-hello|${this.code}|${b64(sp)}|${b64(dp)}|${rawName}`)))) return;
+    const fp = await keyFp(sp);
+    if (fp === this.fp || this.banned.has(fp)) return;
+    const e = Number(j.e);
+    if (Number.isInteger(e) && e > this.epoch && e < 65535) this.adoptEpoch(e);
+    const prev = this.members.get(fp);
+    const name = rawName.trim().slice(0, 20) || 'Gast';
+    const m = {fp, name, sRaw: sp, dRaw: dp, serverId: fromId, verified: prev ? prev.verified : false, st: prev ? prev.st : {inc: {}}};
+    this.members.set(fp, m); this.idToFp.set(fromId, fp);
+    if (!prev && Date.now() - this.joinedAt > 4000) this.say(`${name} ist beigetreten.`);
+    this.onChange();
+    if (!j.r){ await this.sendHello(true, fromId); await this.sendSkey(m); this.sent.add(fp); }
+    else if (!this.sent.has(fp)){ await this.sendSkey(m); this.sent.add(fp); }
+  }
+  adoptEpoch(e){
+    this.epoch = e; this.chain = {epoch: e, ck: rnd(32), idx: 0}; this.sent.clear();
+    for (const k of [...this.rx.keys()]) if (Number(k.split(':')[1]) < e) this.rx.delete(k);
+  }
+
+  // --- Direktnachrichten (paarweise verschlüsselt): Senderschlüssel, Entfernen -----------------
+  async pairKey(m){
+    if (!m.kp){
+      const pub = await crypto.subtle.importKey('raw', m.dRaw, {name:'ECDH', namedCurve:'P-256'}, false, []);
+      const bits = new Uint8Array(await crypto.subtle.deriveBits({name:'ECDH', public: pub}, this.dPriv, 256));
+      m.kp = await hkdf(bits, 'void-pair-v2', this.code, 32);
+    }
+    return m.kp;
+  }
+  async sendDirect(m, pt){
+    const kp = await this.pairKey(m), iv = rnd(12);
+    const ct = await gcmEnc(kp, iv, te.encode(`${this.code}|${this.fp}|${m.fp}`), pt);
+    return this.send(b64(cat(Uint8Array.of(2), fromHex(this.fp), iv, ct)), m.serverId);
+  }
+  async sendSkey(m){
+    return this.sendDirect(m, te.encode(JSON.stringify({k: 'skey', e: this.chain.epoch, i: this.chain.idx, ck: b64(this.chain.ck)})));
+  }
+  async onDirect(fromId, u){
+    if (u.length < 1 + 8 + 12 + 16) return;
+    const sfp = toHex(u.subarray(1, 9)), m = this.members.get(sfp);
+    if (!m || this.banned.has(sfp)) return;
+    const pt = await gcmDec(await this.pairKey(m), u.subarray(9, 21), te.encode(`${this.code}|${sfp}|${this.fp}`), u.subarray(21));
+    if (!pt) return;
+    m.serverId = fromId; this.idToFp.set(fromId, sfp);
+    let j; try { j = JSON.parse(td.decode(pt)); } catch { return; }
+    if (j.k === 'skey') await this.onSkey(m, j); else if (j.k === 'rotate') await this.onRotate(m, j);
+  }
+  async onSkey(m, j){
+    const e = j.e, i = j.i, ck = unb64(String(j.ck || ''));
+    if (!Number.isInteger(e) || !Number.isInteger(i) || i < 0 || i > 2147483647 || ck.length !== 32 || e < this.epoch || e > 65535) return;
+    const key = m.fp + ':' + e, old = this.rx.get(key);
+    if (old && i < old.next) return; // nie auf einen älteren Stand zurücksetzen
+    this.rx.set(key, {ck, next: i, skipped: new Map()});
+    const list = this.pending.get(m.fp);
+    if (list){ this.pending.delete(m.fp); for (const p of list) await this.onGroup(p, true); }
+  }
+
+  // --- Gruppennachrichten: jede Person hat eine eigene Kette, jede Nachricht einen neuen Schlüssel ----
+  sendContent(text){ return this.run(async () => {
+    if (!this.members.size) return false;
+    const c = this.chain, idx = c.idx;
+    const mk = await hmac(c.ck, 1), nx = await hmac(c.ck, 2);
+    const okm = await hkdf(mk, 'void-mk-v2', this.code, 44);
+    const hdr = cat(Uint8Array.of(3), fromHex(this.fp), u16(c.epoch), u32(idx));
+    const ct = await gcmEnc(okm.subarray(0, 32), okm.subarray(32, 44), cat(te.encode(this.code), hdr), te.encode(text));
+    const sig = await ecSign(this.sPriv, cat(hdr, ct));
+    c.ck = nx; c.idx = idx + 1; // der alte Kettenschlüssel wird überschrieben: frühere Nachrichten bleiben geschützt
+    return this.send(b64(cat(hdr, ct, sig)), null);
+  }); }
+  async onGroup(u, retried){
+    if (u.length < 15 + 16 + 64) return;
+    const fp = toHex(u.subarray(1, 9)), epoch = (u[9] << 8) | u[10];
+    const idx = u[11] * 16777216 + (u[12] << 16) + (u[13] << 8) + u[14];
+    const m = this.members.get(fp); if (!m || this.banned.has(fp)) return;
+    const hdr = u.subarray(0, 15), ct = u.subarray(15, u.length - 64), sig = u.subarray(u.length - 64);
+    if (!(await ecVerify(m.sRaw, sig, cat(hdr, ct)))) return; // nur echte Signaturen bewegen die Kette
+    const st = this.rx.get(fp + ':' + epoch);
+    if (!st){
+      if (!retried && epoch >= this.epoch){ const l = this.pending.get(fp) || []; if (l.length < 20){ l.push(u.slice()); this.pending.set(fp, l); } }
+      return;
+    }
+    let mk;
+    if (idx < st.next){ mk = st.skipped.get(idx); if (!mk) return; st.skipped.delete(idx); }
+    else {
+      if (idx - st.next > 1000) return;
+      while (st.next < idx){
+        st.skipped.set(st.next, await hmac(st.ck, 1)); st.ck = await hmac(st.ck, 2); st.next++;
+        if (st.skipped.size > 2000) st.skipped.delete(st.skipped.keys().next().value);
+      }
+      mk = await hmac(st.ck, 1); st.ck = await hmac(st.ck, 2); st.next = idx + 1;
+    }
+    const okm = await hkdf(mk, 'void-mk-v2', this.code, 44);
+    const pt = await gcmDec(okm.subarray(0, 32), okm.subarray(32, 44), cat(te.encode(this.code), hdr), ct);
+    if (!pt) return;
+    let obj; try { obj = JSON.parse(td.decode(pt)); } catch { return; }
+    this.onContent(fp, m, obj);
+  }
+
+  // --- Mitglied entfernen (nur Gründer): neuer Beitrittsschlüssel, neue Ketten für alle Übrigen -------
+  removeMember(fp){ return this.run(async () => {
+    if (!this.isFounder || !this.members.has(fp)) return false;
+    const newJ = rnd(16), e = this.epoch + 1, rm = [fp];
+    const sig = await ecSign(this.sPriv, te.encode(`void-rotate|${this.code}|${e}|${b64(newJ)}|${rm.join(',')}`));
+    const pt = te.encode(JSON.stringify({k: 'rotate', e, j: b64(newJ), rm, sig: b64(sig)}));
+    for (const m of this.members.values()) if (m.fp !== fp) await this.sendDirect(m, pt);
+    await this.applyRotation(e, newJ, rm);
+    return true;
+  }); }
+  async onRotate(m, j){
+    if (m.fp !== this.founderFp) return;
+    const e = j.e, newJ = unb64(String(j.j || '')), rm = Array.isArray(j.rm) ? j.rm.map(String) : [];
+    if (!Number.isInteger(e) || e <= this.epoch || e > 65535 || newJ.length !== 16 || rm.includes(this.fp)) return;
+    if (!(await ecVerify(m.sRaw, unb64(String(j.sig || '')), te.encode(`void-rotate|${this.code}|${e}|${b64(newJ)}|${rm.join(',')}`)))) return;
+    await this.applyRotation(e, newJ, rm);
+  }
+  async applyRotation(e, newJ, rm){
+    this.J = newJ; this.kj = await hkdf(newJ, 'void-join-v2', this.code, 32);
+    for (const fp of rm){
+      this.banned.add(fp); const m = this.members.get(fp);
+      if (m) this.idToFp.delete(m.serverId);
+      this.members.delete(fp); this.pending.delete(fp);
+    }
+    this.epoch = e; this.chain = {epoch: e, ck: rnd(32), idx: 0};
+    for (const k of [...this.rx.keys()]){ const [fp, ep] = k.split(':'); if (Number(ep) < e || this.banned.has(fp)) this.rx.delete(k); }
+    this.sent.clear();
+    for (const m of this.members.values()){ await this.sendSkey(m); this.sent.add(m.fp); }
+    this.say(rm.length ? 'Mitglied entfernt. Die Gruppe hat neue Schlüssel.' : 'Gruppenschlüssel erneuert.'); this.onChange();
+  }
+
+  // --- Prüfnummer (beide sehen dieselbe Zahl, am Telefon vergleichen) ---------------------------
+  async safety(m){
+    const [x, y] = this.fp < m.fp ? [this.sRaw, m.sRaw] : [m.sRaw, this.sRaw];
+    const h = new Uint8Array(await crypto.subtle.digest('SHA-256', cat(te.encode('void-safety-v2|'), x, y))), dv = new DataView(h.buffer);
+    return [0, 1, 2, 3, 4].map(i => String(dv.getUint32(i * 4) % 100000).padStart(5, '0')).join(' ');
+  }
+}
+// </GROUP-CORE>
 
 const store = {
   get(k){ try { return localStorage.getItem(k); } catch { return null; } },
@@ -116,7 +509,7 @@ async function tagOf(p){
   const b = fpOf(p.pc.remoteDescription && p.pc.remoteDescription.sdp); if (!b) return '';
   const h = await sha('tag|' + b); return [...h.slice(0, 2)].map(x => x.toString(16).padStart(2, '0')).join('').slice(0, 3);
 }
-const lab = (id, n) => { const p = peers.get(id); return n + (p && p.tag ? ' ·' + p.tag : ''); };
+const lab = (id, n) => { if (relay){ const gm = relay.members.get(id); return n + ' ·' + id.slice(0, 3) + (gm && gm.verified ? ' ✓' : ''); } const p = peers.get(id); return n + (p && p.tag ? ' ·' + p.tag : ''); };
 const OKMIME = /^(image\/(jpeg|png|gif|webp)|video\/(mp4|webm|quicktime)|audio\/(mpeg|mp3|mp4|ogg|wav|webm|aac|x-m4a))$/;
 const fmt = b => b >= 1e6 ? (b/1e6).toFixed(1) + ' MB' : Math.ceil(b/1000) + ' KB';
 function linkify(el, text){
@@ -155,8 +548,8 @@ function line(text, mine, sender, sys){
   }
   const log=$('log'); log.append(el); log.scrollTop=log.scrollHeight;
 }
-const count = () => { let n=1; peers.forEach(p=>{ if(p.open) n++; }); $('cnt').textContent = 'GRUPPE · ' + n + ' VERBUNDEN · RAM-ONLY'; };
-function showChat(on){ inChat=on; $('setup').style.display=on?'none':'block'; $('chat').style.display=on?'flex':'none'; }
+const count = () => { if (relay){ $('cnt').textContent = 'GRUPPE · ' + (relay.members.size + 1) + ' MITGLIEDER · E2E · RAM-ONLY'; return; } let n=1; peers.forEach(p=>{ if(p.open) n++; }); $('cnt').textContent = 'GRUPPE · ' + n + ' VERBUNDEN · RAM-ONLY'; };
+function showChat(on){ inChat=on; $('rshare').style.display = (on && relay) ? '' : 'none'; $('setup').style.display=on?'none':'block'; $('chat').style.display=on?'flex':'none'; }
 
 function signal(to, type, payload){ if (ws && ws.readyState===1) ws.send(JSON.stringify({type, to, payload})); }
 
@@ -185,6 +578,11 @@ function attach(id, p, dc){
   dc.onmessage = e => {
     if (typeof e.data !== 'string') return;
     let j; try { j = JSON.parse(e.data); } catch { return; }
+    onPacket(id, p, j);
+  };
+}
+// Gemeinsame Paketverarbeitung für P2P-Kanäle und Relay-Gruppen.
+function onPacket(id, p, j){
     const n = String(j.n || '').trim().slice(0,20) || 'Gast';
     if (j.k === 'file'){
       p.inc = p.inc || {};
@@ -212,7 +610,6 @@ function attach(id, p, dc){
     } else if (j.k === 'msg' && j.t){
       names.set(id, n); line(String(j.t), false, lab(id, n));
     }
-  };
 }
 async function connectTo(id, initiator){
   removePeer(id);
@@ -267,21 +664,26 @@ function connect(payload, re){
     let m; try { m = JSON.parse(e.data); } catch { return; }
     switch (m.type){
       case 'invite_created': lastCode = m.code; selfId = m.selfId || ''; $('code').textContent = m.code; status('Einladung bereit', 'Code 10 Minuten gültig (bis ' + m.max + ' Personen). Warte auf Mitglieder …'); break;
-      case 'joined': tries = 0; selfId = m.selfId || ''; if (!(m.peers || []).length) { showChat(true); count(); line('Du bist allein im Raum. Warte auf andere …', false, '', true); } status('P2P-Handshake …'); (m.peers||[]).forEach(id => connectTo(id, true)); break;
-      case 'peer_joined': status('P2P-Handshake …'); connectTo(m.id, false); break;
+      case 'joined': if (relay){
+        tries = 0; selfId = m.selfId || ''; showChat(true); count(); status('Gruppe verbunden', 'Ende-zu-Ende verschlüsselt.');
+        if (!(m.peers || []).length) line('Du bist allein in der Gruppe. Teile die Einladung (🔗), damit andere beitreten können.', false, '', true);
+        relay.onJoined(); break;
+      } tries = 0; selfId = m.selfId || ''; if (!(m.peers || []).length) { showChat(true); count(); line('Du bist allein im Raum. Warte auf andere …', false, '', true); } status('P2P-Handshake …'); (m.peers||[]).forEach(id => connectTo(id, true)); break;
+      case 'peer_joined': if (relay) break; status('P2P-Handshake …'); connectTo(m.id, false); break;
       case 'signal_offer': case 'signal_answer': case 'signal_ice': onSignal(m.from, m.type, m.payload); break;
-      case 'peer_left': { const was = peers.get(m.id)?.open; const n = nameOf(m.id); removePeer(m.id); names.delete(m.id); count(); if (was) line(n + ' hat die Gruppe verlassen.', false, '', true); break; }
+      case 'relay': if (relay) relay.receive(String(m.from || ''), String(m.d || '')); break;
+      case 'peer_left': if (relay){ relay.peerLeft(m.id); break; } { const was = peers.get(m.id)?.open; const n = nameOf(m.id); removePeer(m.id); names.delete(m.id); count(); if (was) line(n + ' hat die Gruppe verlassen.', false, '', true); break; }
       case 'invite_expired': $('code').textContent=''; status('Code abgelaufen', 'Erstelle einen neuen Einladungscode.'); break;
       case 'error': status('Fehler', m.message || 'Unbekannter Fehler'); if (inChat) { line('Wiederverbinden nicht möglich: ' + (m.message || 'Fehler'), false, '', true); schedule(); } break;
     }
   };
 }
-function disconnect(){ lastCode = ''; lastWord = ''; selfId = ''; clearTimeout(timer); reset(); if (ws){ ws.onclose=null; ws.close(1000); ws=null; } $('code').textContent=''; status('Nicht verbunden', 'Sitzung beendet. Chatverlauf wurde verworfen.'); }
+function disconnect(){ relay = null; $('invbox').style.display = 'none'; lastCode = ''; lastWord = ''; selfId = ''; clearTimeout(timer); reset(); if (ws){ ws.onclose=null; ws.close(1000); ws=null; } $('code').textContent=''; status('Nicht verbunden', 'Sitzung beendet. Chatverlauf wurde verworfen.'); }
 
 function rejoin(){
   if (!inChat || (!lastCode && !lastWord) || document.hidden) return;
   line('Verbinde neu …', false, '', true);
-  connect(lastWord ? {type:'join_word', word:lastWord, prev:selfId} : {type:'join_invite', code:lastCode, prev:selfId}, true);
+  connect(relay ? {type:'join_relay', code:relay.code, prev:selfId} : lastWord ? {type:'join_word', word:lastWord, prev:selfId} : {type:'join_invite', code:lastCode, prev:selfId}, true);
 }
 function schedule(){ clearTimeout(timer); if (tries++ < 5) timer = setTimeout(rejoin, 2000); }
 document.addEventListener('visibilitychange', () => {
@@ -293,6 +695,22 @@ document.addEventListener('visibilitychange', () => {
 async function sendFile(file){
   if (!file) return;
   if (file.size === 0 || file.size > MAX) return line('Datei leer oder größer als 20 MB.', false, '', true);
+  if (relay){
+    if (file.size > 5000000) return line('In großen Gruppen sind Dateien bis 5 MB möglich.', false, '', true);
+    for (let w = 0; w < 80 && !relay.members.size && inChat; w++) await new Promise(r => setTimeout(r, 250));
+    if (!relay.members.size) return line('Niemand erreichbar. Datei nicht gesendet.', false, '', true);
+    const rb = new Uint8Array(await file.arrayBuffer()), CHR = 12000, nr = Math.ceil(rb.length / CHR);
+    const rid = Math.random().toString(36).slice(2, 10), rname = file.name || 'datei';
+    let ok = await relay.sendContent(JSON.stringify({k:'file', n:myName(), id:rid, fn:rname, m:file.type || 'application/octet-stream', s:rb.length, c:nr}));
+    for (let i = 0; ok && i < nr; i++){
+      while (ws && ws.bufferedAmount > 1e6) await new Promise(r => setTimeout(r, 20));
+      await new Promise(r => setTimeout(r, 35)); // Server begrenzt auf 400 Nachrichten pro 10 s
+      const part = rb.subarray(i * CHR, (i + 1) * CHR);
+      ok = await relay.sendContent(JSON.stringify({k:'chunk', id:rid, i, d:b64(part)}));
+    }
+    if (ok) fileLine(rname, file.type, [rb], rb.length, true, ''); else line('Datei nicht gesendet.', false, '', true);
+    return;
+  }
   let targets = [];
   for (let w = 0; w < 80; w++){
     targets = [...peers.values()].filter(p => p.open && p.dc.readyState === 'open');
@@ -337,16 +755,82 @@ async function toggleRec(){
   } catch { line('Mikrofon nicht erlaubt.', false, '', true); }
 }
 
-function sendMsg(){
+async function sendMsg(){
   const t = $('msg').value.trim().slice(0,2000); if(!t) return;
   const out = JSON.stringify({k:'msg', n:myName(), t});
+  if (relay){
+    if (!relay.members.size) return line('Niemand erreichbar. Nachricht nicht gesendet.', false, '', true);
+    if (!(await relay.sendContent(out))) return line('Nicht verbunden. Nachricht nicht gesendet.', false, '', true);
+    line(t, true); $('msg').value = ''; return;
+  }
   let reached = 0; peers.forEach(p => { if (p.open && p.dc.readyState==='open'){ p.dc.send(out); reached++; } });
   if (!reached) return line('Niemand erreichbar. Nachricht nicht gesendet.', false, '', true);
   line(t, true); $('msg').value='';
 }
 
-$('create').onclick = () => connect({type:'create_invite', max:Number($('sz').value)});
-$('join').onclick = () => { const c = $('inv').value.trim().toUpperCase(); if(c) connect({type:'join_invite', code:c}); };
+$('create').onclick = () => { relay = null; connect({type:'create_invite', max:Number($('sz').value)}); };
+$('join').onclick = () => { const c = $('inv').value.trim().toUpperCase(); if(c){ relay = null; connect({type:'join_invite', code:c}); } };
+async function startGroup(code, J, founderFp){
+  relay = null;
+  const g = new Group({code, J, founderFp, name: () => myName(),
+    send: (d, to) => { if (!ws || ws.readyState !== 1) return false; const o = {type:'relay', d}; if (to) o.to = to; ws.send(JSON.stringify(o)); return true; },
+    onContent: (fp, gm, obj) => { obj.n = gm.name; onPacket(fp, gm.st, obj); },
+    onChange: () => { g.members.forEach((gm, fp) => names.set(fp, gm.name)); count(); if ($('mem').style.display !== 'none') renderMembers(); },
+    say: t => line(t, false, '', true)});
+  await g.init(); relay = g; connect({type:'join_relay', code});
+}
+$('rcreate').onclick = async () => startGroup(Group.newCode(), rnd(16), '');
+$('rjoin').onclick = async () => {
+  const q = Group.parseInvite($('rinv').value);
+  if (!q) return status('Einladung ungültig', 'Bitte die komplette Einladung (Code, Schlüssel und Gründer-Kennung) einfügen.');
+  $('rinv').value = ''; startGroup(q.code, q.J, q.founderFp);
+};
+async function renderMembers(){
+  const box = $('memlist'); if (!relay) return;
+  const g = relay, rows = [];
+  for (const gm of g.members.values()) rows.push([gm, await g.safety(gm)]);
+  if (g !== relay) return;
+  box.textContent = '';
+  if (!rows.length){ const e = document.createElement('div'); e.textContent = 'Noch niemand verbunden.'; box.appendChild(e); return; }
+  for (const [gm, num] of rows){
+    const d = document.createElement('div'); d.style.cssText = 'padding:10px 0;border-top:1px solid #3333';
+    const t = document.createElement('div'); t.style.fontWeight = '600';
+    t.textContent = gm.name + (gm.verified ? ' ✓' : '') + (gm.fp === g.founderFp ? ' · Gründer' : '');
+    const n = document.createElement('div'); n.style.cssText = 'font-size:13px;opacity:.85;margin:4px 0'; n.textContent = num;
+    const b1 = document.createElement('button'); b1.className = 'ghost'; b1.textContent = gm.verified ? 'Markierung entfernen' : 'Als geprüft markieren';
+    b1.onclick = () => g.run(async () => { gm.verified = !gm.verified; g.onChange(); });
+    d.append(t, n, b1);
+    if (g.isFounder){
+      const b2 = document.createElement('button'); b2.className = 'ghost'; b2.style.marginLeft = '8px'; b2.textContent = 'Entfernen';
+      b2.onclick = () => { if (confirm(gm.name + ' aus der Gruppe entfernen? Die Gruppe bekommt neue Schlüssel.')) g.removeMember(gm.fp); };
+      d.appendChild(b2);
+    }
+    box.appendChild(d);
+  }
+}
+function showMembers(){ $('mem').style.display = 'flex'; renderMembers(); }
+$('memclose').onclick = () => { $('mem').style.display = 'none'; };
+const inviteMsg = () => 'VOID-Gruppeneinladung (komplett kopieren und in VOID unter „Große Gruppe“ einfügen):\n' + relay.inviteText();
+$('rshare').onclick = () => {
+  if (!relay) return;
+  const m = qrEncode(relay.inviteText());
+  if (m) qrDraw($('qr'), m, 280);
+  $('invbox').style.display = 'flex';
+};
+$('invclose').onclick = () => { $('invbox').style.display = 'none'; };
+$('invshare').onclick = () => {
+  if (!relay) return;
+  if (navigator.share){ ext = true; navigator.share({text: inviteMsg()}).catch(() => {}); }
+  else line('Dein Browser kann nicht teilen. Nutze „Kopieren“.', false, '', true);
+};
+$('invcopy').onclick = () => {
+  if (!relay) return;
+  if (navigator.clipboard) navigator.clipboard.writeText(inviteMsg()).then(() => line('Einladung kopiert. Füge sie nur in einem vertrauenswürdigen Chat ein und lösche sie danach.', false, '', true)).catch(() => line('Kopieren nicht erlaubt.', false, '', true));
+};
+$('rpaste').onclick = () => {
+  if (navigator.clipboard && navigator.clipboard.readText) navigator.clipboard.readText().then(t => { $('rinv').value = String(t).trim(); }).catch(() => status('Einfügen nicht erlaubt', 'Bitte lange auf das Feld drücken und „Einfügen“ wählen.'));
+  else status('Einfügen nicht möglich', 'Bitte lange auf das Feld drücken und „Einfügen“ wählen.');
+};
 let verTaps = 0, verTimer = null;
 $('ver').onclick = () => {
   verTaps++; clearTimeout(verTimer); verTimer = setTimeout(() => { verTaps = 0; }, 2000);
@@ -354,9 +838,10 @@ $('ver').onclick = () => {
   verTaps = 0;
   const c = $('wordcard'); c.style.display = c.style.display === 'block' ? 'none' : 'block'; if (c.style.display === 'block') $('word').focus();
 };
-$('enter').onclick = () => { const w = $('word').value.trim(); $('word').value = ''; if (w) connect({type:'join_word', word:w}); };
+$('enter').onclick = () => { const w = $('word').value.trim(); $('word').value = ''; if (w){ relay = null; connect({type:'join_word', word:w}); } };
 $('word').onkeydown = e => { if (e.key === 'Enter') $('enter').click(); };
 $('seccode').onclick = async () => {
+  if (relay) return showMembers();
   const open = [...peers.entries()].filter(([, p]) => p.open);
   if (!open.length) return line('Noch niemand verbunden.', false, '', true);
   line('Sicherheitscode: Vergleicht ihn mit dem der anderen Person (z. B. am Telefon). Stimmt er überein, ist die Verbindung nicht manipuliert.', false, '', true);
