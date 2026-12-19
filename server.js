@@ -6,12 +6,15 @@ const fs = require('node:fs');
 const path = require('node:path');
 const WebSocket = require('ws');
 
-const VERSION = '0.5.0';
+const VERSION = '0.7.1';
 const PORT = Number(process.env.PORT || 8080);
 const INVITE_TTL_MS = 10 * 60 * 1000;
 const MAX_CONNECTIONS_PER_IP = 8;
 const MIN_ROOM_SIZE = 2;
 const MAX_ROOM_SIZE = 6; // Mesh: jedes Mitglied hält N-1 Verbindungen
+// Relay-Gruppen (Ende-zu-Ende verschlüsselt): der Server leitet nur Chiffretext weiter und kennt den Schlüssel nicht.
+const MAX_RELAY_SIZE = Math.min(1000, Math.max(7, Number(process.env.VOID_RELAY_MAX || 200)));
+const MAX_RELAY_ROOMS = 2000;
 // Codewörter (Türsteher): VOID_WORDS="mein geheimer satz=6;anderer satz=4" (Zahl = max. Gruppengröße, optional)
 const WORDS = new Map();
 for (const part of String(process.env.VOID_WORDS || '').split(';')) {
@@ -152,7 +155,7 @@ function leaveRoom(ws) {
   const room = rooms.get(meta.code);
   if (room) {
     room.members.delete(meta.id);
-    if (room.members.size > 0 && !room.word) room.expiresAt = Date.now() + INVITE_TTL_MS; // Wiederbeitritt nach Verbindungsabbruch
+    if (room.members.size > 0 && !room.word && !room.relay) room.expiresAt = Date.now() + INVITE_TTL_MS; // Wiederbeitritt nach Verbindungsabbruch
     for (const other of room.members.values()) send(other, { type: 'peer_left', id: meta.id });
     if (room.members.size === 0) rooms.delete(meta.code);
   }
@@ -265,6 +268,53 @@ wss.on('connection', (ws, req) => {
       failures.delete(meta.ip);
       const code = 'w_' + crypto.createHash('sha256').update(word).digest('hex').slice(0, 16);
       enterWordRoom(ws, meta, code, max, String(msg.prev || ''), false);
+      return;
+    }
+
+    if (msg.type === 'join_relay') {
+      if (meta.code) return send(ws, { type: 'error', message: 'Diese Verbindung ist bereits in einer Gruppe.' });
+      const code = String(msg.code || '').toUpperCase();
+      if (!/^[A-HJ-NP-Z2-9]{8}$/.test(code)) return send(ws, { type: 'error', message: 'Einladung ungültig.' });
+      let room = rooms.get(code);
+      if (room && !room.relay) return send(ws, { type: 'error', message: 'Einladung ungültig.' });
+      if (!room) {
+        // Der Code stammt vom Gründer-Gerät; der Raum wird bei Bedarf (auch nach einem Serverneustart) neu angelegt.
+        if (rooms.size >= MAX_RELAY_ROOMS) return send(ws, { type: 'error', message: 'Server ausgelastet. Bitte später erneut versuchen.' });
+        room = { members: new Map(), max: MAX_RELAY_SIZE, expiresAt: Infinity, relay: true };
+        rooms.set(code, room);
+      }
+      const prev = String(msg.prev || '');
+      if (prev && room.members.has(prev)) evictMember(room, prev);
+      if (room.members.size >= room.max) return send(ws, { type: 'error', message: 'Die Gruppe ist bereits voll.' });
+      const id = makeId();
+      const existing = Array.from(room.members.keys());
+      room.members.set(id, ws);
+      meta.code = code;
+      meta.id = id;
+      send(ws, { type: 'joined', selfId: id, peers: existing, max: room.max, relay: true });
+      for (const other of room.members.values()) {
+        if (other !== ws) send(other, { type: 'peer_joined', id });
+      }
+      return;
+    }
+
+    if (msg.type === 'relay') {
+      const room = meta.code && rooms.get(meta.code);
+      if (!room || !room.relay) return send(ws, { type: 'error', message: 'Keiner Relay-Gruppe zugeordnet.' });
+      if (Buffer.byteLength(raw) > 48000) return send(ws, { type: 'error', message: 'Nachricht zu groß.' });
+      const d = String(msg.d || '');
+      if (!d) return;
+      const out = JSON.stringify({ type: 'relay', from: meta.id, d });
+      if (msg.to) {
+        const target = room.members.get(String(msg.to));
+        if (target && target !== ws && target.readyState === WebSocket.OPEN) target.send(out);
+        return;
+      }
+      for (const other of room.members.values()) {
+        if (other === ws || other.readyState !== WebSocket.OPEN) continue;
+        if (other.bufferedAmount > 8 * 1024 * 1024) continue; // sehr langsame Empfänger nicht den Server füllen lassen
+        other.send(out);
+      }
       return;
     }
 
