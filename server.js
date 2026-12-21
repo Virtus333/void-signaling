@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const WebSocket = require('ws');
 
-const VERSION = '0.7.1';
+const VERSION = '0.7.4';
 const PORT = Number(process.env.PORT || 8080);
 const INVITE_TTL_MS = 10 * 60 * 1000;
 const MAX_CONNECTIONS_PER_IP = 8;
@@ -29,6 +29,7 @@ const globalFails = { n: 0, start: Date.now(), until: 0 }; // Notbremse, falls d
 const downloads = { n: 0, last: null }; // nur im Arbeitsspeicher, geht bei Neustart verloren (Render-Logs behalten die Zeilen)
 const startedAt = new Date().toISOString();
 const rooms = new Map(); // code -> { members: Map(id -> ws), max, expiresAt }
+const dissolvedRooms = new Set(); // aufgelöste Gruppen-Codes; nicht wieder anlegbar (nur bis zum Neustart)
 const socketMeta = new WeakMap();
 const ipCounts = new Map();
 
@@ -69,7 +70,7 @@ function enterWordRoom(ws, meta, code, max, prev, retried) {
 // CSP: Skripte nur per Hash (kein fremder Code), Verbindungen nur zum Server selbst.
 function cspFor(html) {
   const h = t => "'sha256-" + crypto.createHash('sha256').update(t).digest('base64') + "'";
-  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => h(m[1])).join(' ');
+  const scripts = [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)].map(m => h(m[1])).join(' ');
   return "default-src 'none'; script-src " + scripts + "; style-src 'unsafe-inline'; img-src 'self' blob:; media-src blob:; " +
     "connect-src 'self' wss:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 }
@@ -156,7 +157,7 @@ function leaveRoom(ws) {
   if (room) {
     room.members.delete(meta.id);
     if (room.members.size > 0 && !room.word && !room.relay) room.expiresAt = Date.now() + INVITE_TTL_MS; // Wiederbeitritt nach Verbindungsabbruch
-    for (const other of room.members.values()) send(other, { type: 'peer_left', id: meta.id });
+    for (const other of room.members.values()) send(other, { type: 'peer_left', id: meta.id, explicit: !!meta.explicitLeave });
     if (room.members.size === 0) rooms.delete(meta.code);
   }
   meta.code = null;
@@ -275,6 +276,7 @@ wss.on('connection', (ws, req) => {
       if (meta.code) return send(ws, { type: 'error', message: 'Diese Verbindung ist bereits in einer Gruppe.' });
       const code = String(msg.code || '').toUpperCase();
       if (!/^[A-HJ-NP-Z2-9]{8}$/.test(code)) return send(ws, { type: 'error', message: 'Einladung ungültig.' });
+      if (dissolvedRooms.has(code)) return send(ws, { type: 'error', message: 'Diese Gruppe existiert nicht mehr.' });
       let room = rooms.get(code);
       if (room && !room.relay) return send(ws, { type: 'error', message: 'Einladung ungültig.' });
       if (!room) {
@@ -287,6 +289,7 @@ wss.on('connection', (ws, req) => {
       if (prev && room.members.has(prev)) evictMember(room, prev);
       if (room.members.size >= room.max) return send(ws, { type: 'error', message: 'Die Gruppe ist bereits voll.' });
       const id = makeId();
+      if (!room.founderId || (prev && prev === room.founderId)) room.founderId = id; // erster Beitritt bzw. Gründer nach Wiederverbindung
       const existing = Array.from(room.members.keys());
       room.members.set(id, ws);
       meta.code = code;
@@ -298,16 +301,42 @@ wss.on('connection', (ws, req) => {
       return;
     }
 
+    if (msg.type === 'leave_relay') {
+      const room = meta.code && rooms.get(meta.code);
+      if (!room || !room.relay) return;
+      if (meta.id === room.founderId) return send(ws, { type: 'error', message: 'Der Gründer kann die Gruppe nur auflösen.' });
+      meta.explicitLeave = true; // bewusster Austritt: Gründer-Gerät erneuert daraufhin den Schlüssel
+      leaveRoom(ws);
+      return;
+    }
+
+    if (msg.type === 'close_relay') {
+      const room = meta.code && rooms.get(meta.code);
+      if (!room || !room.relay) return send(ws, { type: 'error', message: 'Keiner Relay-Gruppe zugeordnet.' });
+      if (meta.id !== room.founderId) return send(ws, { type: 'error', message: 'Nur der Gründer kann die Gruppe auflösen.' });
+      dissolvedRooms.add(meta.code);
+      rooms.delete(meta.code);
+      for (const m of room.members.values()) {
+        const mm = socketMeta.get(m);
+        if (mm) { mm.code = null; mm.id = null; }
+        send(m, { type: 'group_dissolved' });
+        if (m !== ws) m.close(1000, 'dissolved');
+      }
+      return;
+    }
+
     if (msg.type === 'relay') {
       const room = meta.code && rooms.get(meta.code);
       if (!room || !room.relay) return send(ws, { type: 'error', message: 'Keiner Relay-Gruppe zugeordnet.' });
       if (Buffer.byteLength(raw) > 48000) return send(ws, { type: 'error', message: 'Nachricht zu groß.' });
-      const d = String(msg.d || '');
-      if (!d) return;
+      const d = typeof msg.d === 'string' ? msg.d : '';
+      if (!d || d.length > 48000) return;
       const out = JSON.stringify({ type: 'relay', from: meta.id, d });
       if (msg.to) {
         const target = room.members.get(String(msg.to));
-        if (target && target !== ws && target.readyState === WebSocket.OPEN) target.send(out);
+        if (target && target !== ws && target.readyState === WebSocket.OPEN && target.bufferedAmount <= 8 * 1024 * 1024) {
+          target.send(out);
+        }
         return;
       }
       for (const other of room.members.values()) {
@@ -322,7 +351,11 @@ wss.on('connection', (ws, req) => {
       const room = meta.code && rooms.get(meta.code);
       if (!room) return send(ws, { type: 'error', message: 'Keiner Gruppe zugeordnet.' });
       if (Buffer.byteLength(raw) > 48000) return send(ws, { type: 'error', message: 'Signalisierungsnachricht zu groß.' });
-      const target = room.members.get(String(msg.to || ''));
+      if (!msg.payload || typeof msg.payload !== 'object' || Array.isArray(msg.payload)) {
+        return send(ws, { type: 'error', message: 'Ungültige Signalisierungsdaten.' });
+      }
+      if (typeof msg.to !== 'string' || !msg.to || msg.to.length > 32) return;
+      const target = room.members.get(msg.to);
       if (!target || target === ws) return;
       send(target, { type: msg.type, from: meta.id, payload: msg.payload });
       return;
